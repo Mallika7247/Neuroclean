@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "30388609179",
+    "project_id": "neuroclean-c8058",
+    "storage_bucket": "neuroclean-c8058.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:30388609179:android:dee7ccd97dcfc42a85a63e",
+        "android_client_info": {
+          "package_name": "com.example.neuroclean"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "30388609179-qff7oa4mm9k3iurhp3u264i9o92g194e.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.neuroclean",
+            "certificate_hash": "63c3425e32b2b7621c3250add3174f73cb4187bf"
+          }
+        },
+        {
+          "client_id": "30388609179-as610ab64mlnmmv1fbmgdep8isnl6ghi.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAFVYNazSz30DmwylhpmNh4gZfKuDfgPKw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "30388609179-as610ab64mlnmmv1fbmgdep8isnl6ghi.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

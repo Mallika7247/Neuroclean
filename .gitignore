@@ -1,0 +1,103 @@
+# ==============================================================================
+# NeuroClean Unified Monorepo .gitignore
+# Covers: Android (Kotlin), Web (React/Vite), Backend (Node.js), AI (FastAPI/Python)
+# ==============================================================================
+
+# --- Secrets, Credentials & Environment Configurations ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+secrets.*
+credentials.*
+
+# --- Backups, Temporary Files & Logs ---
+*.bak
+*.bak*
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+hs_err_pid*
+replay_pid*
+
+# --- Node.js & Web Workstation ---
+node_modules/
+dist/
+build/
+.cache/
+.vite/
+.parcel-cache/
+coverage/
+
+# --- Android Build & Tooling ---
+.gradle/
+**/build/
+**/bin/
+**/out/
+local.properties
+.bundle/
+*.apk
+*.aab
+*.ap_
+captures/
+.externalNativeBuild/
+.cxx/
+
+# --- Python & AI Microservice ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+ENV/
+env.bak/
+venv.bak/
+tf_env/
+.ipynb_checkpoints/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# --- Large Datasets & Generated Artifacts ---
+datasets/
+**/datasets/
+data/raw/
+*.hprof
+
+# --- Operating System & IDE Caches ---
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+.idea/
+.vscode/
+*.iml
+*.iws
+*.ipr
+.project
+.classpath
+.settings/
+
+# --- Backend Uploads & User Scan Storage ---
+backend/storage/
+backend/uploads/
+**/storage/users/
+**/scans/
+backend/scratch/

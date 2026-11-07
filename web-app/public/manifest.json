@@ -1,0 +1,9 @@
+{
+  "short_name": "NeuroClean",
+  "name": "NeuroClean Medical Workstation",
+  "icons": [],
+  "start_url": ".",
+  "background_color": "#ffffff",
+  "theme_color": "#0284c7",
+  "display": "standalone"
+}
