@@ -24,7 +24,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({ scan, user, onClose })
         left: 0,
         right: 0,
         bottom: 0,
-        backgroundColor: 'rgba(15, 23, 42, 0.5)',
+        backgroundColor: 'rgba(15, 23, 42, 0.65)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -39,7 +39,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({ scan, user, onClose })
           width: '100%',
           maxHeight: '90vh',
           overflowY: 'auto',
-          backgroundColor: '#FFFFFF',
+          backgroundColor: 'var(--bg-surface)',
           padding: 32,
           position: 'relative'
         }}
@@ -83,25 +83,24 @@ export const ReportModal: React.FC<ReportModalProps> = ({ scan, user, onClose })
 
         {/* REPORT CONTENT AREA */}
         <div id="printable-report" style={{ color: 'var(--text-dark)' }}>
-          {/* LOGO & INSTITUTION HEADER */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 24 }}>
             <NeuroCleanLogo size={36} subtitle="AI Medical Image Support Platform" />
             <div style={{ textAlign: 'right', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
               <div>Report Reference ID: <strong>{scan.id}</strong></div>
               <div>Issue Date: {new Date(scan.date || scan.createdAt || Date.now()).toLocaleDateString()}</div>
-              <div>Physician: {user.name}</div>
+              <div>Account: {user.name} ({user.role || 'Patient'})</div>
             </div>
           </div>
 
-          {/* PATIENT & SCAN METADATA GRID */}
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(3, 1fr)',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
               gap: 16,
               padding: 16,
               backgroundColor: 'var(--bg-main)',
               borderRadius: 'var(--radius-md)',
+              border: '1px solid var(--border-light)',
               marginBottom: 24,
               fontSize: '0.9rem'
             }}
@@ -115,14 +114,15 @@ export const ReportModal: React.FC<ReportModalProps> = ({ scan, user, onClose })
               <strong>{scan.detectedBodyPart || scan.bodyPart}</strong>
             </div>
             <div>
-              <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', display: 'block' }}>AI Status</span>
-              <strong style={{ color: (scan.tumourStatus || '').includes('Detected') ? 'var(--status-danger-text)' : 'var(--status-success-text)' }}>
-                {scan.tumourStatus} ({scan.confidence}%)
-              </strong>
+              <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', display: 'block' }}>AI Classification</span>
+              <strong>{scan.diseaseName || scan.tumourStatus} ({scan.confidence}%)</strong>
+            </div>
+            <div>
+              <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', display: 'block' }}>Quality Metrics</span>
+              <strong>PSNR: {scan.psnr ?? 'N/A'} dB • SSIM: {scan.ssim ?? 'N/A'}</strong>
             </div>
           </div>
 
-          {/* IMAGE VIEW SECTION */}
           <div style={{ display: 'grid', gridTemplateColumns: hasDenoised ? '1fr 1fr' : '1fr', gap: 16, marginBottom: 24 }}>
             <div>
               <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>
@@ -133,45 +133,20 @@ export const ReportModal: React.FC<ReportModalProps> = ({ scan, user, onClose })
               </div>
             </div>
 
-            {hasDenoised && (
+            {hasDenoised && scan.denoisedImageUrl && (
               <div>
                 <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>
                   DENOISED SCAN (AUTOENCODER)
                 </span>
-                <div style={{ border: '1px solid var(--border-light)', borderRadius: 'var(--radius-md)', overflow: 'hidden', height: 200, backgroundColor: '#1e293b', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  {scan.denoisedImageUrl ? (
-                    <img src={scan.denoisedImageUrl} alt="Denoised" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
-                  ) : (
-                    <span style={{ fontSize: '0.85rem', color: '#94a3b8', fontWeight: 500 }}>Denoising unavailable</span>
-                  )}
+                <div style={{ border: '1px solid var(--border-light)', borderRadius: 'var(--radius-md)', overflow: 'hidden', height: 200, backgroundColor: '#000' }}>
+                  <img src={scan.denoisedImageUrl} alt="Denoised" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
                 </div>
               </div>
             )}
           </div>
 
-          {/* CLINICAL FINDINGS & AI DISCLOSURE */}
-          <div style={{ marginBottom: 24 }}>
-            <h4 style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-dark)', marginBottom: 8 }}>
-              Automated Analysis Summary
-            </h4>
-            <p style={{ fontSize: '0.875rem', color: 'var(--text-medium)', lineHeight: 1.6, backgroundColor: 'var(--bg-main)', padding: 12, borderRadius: 'var(--radius-md)' }}>
-              {scan.notes || 'Scan processed with NeuroClean diagnostic pipeline. Classification model predicted ' + (scan.diseaseName || scan.tumourStatus) + ' for ' + (scan.detectedBodyPart || scan.bodyPart) + ' scan.'}
-            </p>
-          </div>
-
-          {/* MEDICAL DISCLAIMER FOOTER */}
-          <div
-            style={{
-              padding: 12,
-              backgroundColor: '#FFFBEB',
-              border: '1px solid #FDE68A',
-              borderRadius: 'var(--radius-md)',
-              fontSize: '0.78rem',
-              color: '#92400E',
-              lineHeight: 1.4
-            }}
-          >
-            <strong>IMPORTANT CLINICAL DISCLAIMER:</strong> This report was generated with AI medical image classification models. It serves as an assistive tool for clinical decision-making and DOES NOT constitute a definitive medical diagnosis. All findings must be independently verified by a licensed radiologist or physician.
+          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', paddingTop: 12, borderTop: '1px solid var(--border-light)' }}>
+            <strong>Clinical Safety Disclosure:</strong> This AI-assisted report supports medical imaging workflows and is NOT a confirmed clinical diagnosis. A licensed radiologist or physician must review all findings.
           </div>
         </div>
       </div>

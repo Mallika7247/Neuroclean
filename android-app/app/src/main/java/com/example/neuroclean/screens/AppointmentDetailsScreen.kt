@@ -38,6 +38,8 @@ fun AppointmentDetailsScreen(
     viewModel: AppointmentViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
 ) {
     val context = LocalContext.current
+    val appColors = com.example.neuroclean.ui.theme.LocalAppColors.current
+    val strings = com.example.neuroclean.i18n.LocalAppStrings.current
     val auth = FirebaseAuth.getInstance()
     val currentUserId = auth.currentUser?.uid ?: ""
 
@@ -106,7 +108,7 @@ fun AppointmentDetailsScreen(
                         text = "Appointment Details",
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
+                        color = appColors.textPrimary
                     )
                 },
                 navigationIcon = {
@@ -114,22 +116,22 @@ fun AppointmentDetailsScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = Color(0xFF0F172A)
+                            tint = appColors.textPrimary
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = appColors.surface)
             )
         },
-        containerColor = Color(0xFFF8FAFC)
+        containerColor = appColors.background
     ) { innerPadding ->
         if (isLoading) {
             Box(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Color(0xFF2563EB))
+                CircularProgressIndicator(color = appColors.primary)
             }
         } else if (appointment == null) {
             Box(Modifier.fillMaxSize().padding(innerPadding), contentAlignment = Alignment.Center) {
-                Text("Appointment not found.", color = Color.Gray, fontSize = 15.sp)
+                Text("Appointment not found.", color = appColors.textSecondary, fontSize = 15.sp)
             }
         } else {
             val appt = appointment!!
@@ -155,8 +157,8 @@ fun AppointmentDetailsScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
-                    color = Color.White,
-                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                    color = appColors.cardBackground,
+                    border = BorderStroke(1.dp, appColors.cardBorder),
                     shadowElevation = 2.dp
                 ) {
                     Row(
@@ -165,7 +167,7 @@ fun AppointmentDetailsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text("Current Status", fontSize = 12.sp, color = Color(0xFF64748B), fontWeight = FontWeight.Medium)
+                            Text("Current Status", fontSize = 12.sp, color = appColors.textSecondary, fontWeight = FontWeight.Medium)
                             Spacer(Modifier.height(4.dp))
                             Surface(
                                 color = statusBg,
@@ -200,15 +202,15 @@ fun AppointmentDetailsScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
-                    color = Color.White,
-                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                    color = appColors.cardBackground,
+                    border = BorderStroke(1.dp, appColors.cardBorder),
                     shadowElevation = 2.dp
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.CalendarToday, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.CalendarToday, contentDescription = null, tint = appColors.primary, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(10.dp))
-                            Text("Scheduled Slot", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+                            Text(strings.scheduledSlot, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
                         }
                         Spacer(Modifier.height(14.dp))
                         Row(
@@ -216,12 +218,12 @@ fun AppointmentDetailsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column {
-                                Text("Date", fontSize = 12.sp, color = Color(0xFF64748B))
-                                Text(appt.appointmentDate, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+                                Text("Date", fontSize = 12.sp, color = appColors.textSecondary)
+                                Text(appt.appointmentDate, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("Time", fontSize = 12.sp, color = Color(0xFF64748B))
-                                Text(appt.appointmentTime, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2563EB))
+                                Text("Time", fontSize = 12.sp, color = appColors.textSecondary)
+                                Text(appt.appointmentTime, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = appColors.primary)
                             }
                         }
                     }
@@ -233,26 +235,26 @@ fun AppointmentDetailsScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
-                    color = Color.White,
-                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                    color = appColors.cardBackground,
+                    border = BorderStroke(1.dp, appColors.cardBorder),
                     shadowElevation = 2.dp
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
-                                modifier = Modifier.size(46.dp).background(Color(0xFFEFF6FF), CircleShape),
+                                modifier = Modifier.size(46.dp).background(appColors.primaryLight, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.MedicalServices, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(24.dp))
+                                Icon(Icons.Default.MedicalServices, contentDescription = null, tint = appColors.primary, modifier = Modifier.size(24.dp))
                             }
                             Spacer(Modifier.width(12.dp))
                             Column {
-                                Text(appt.doctorName, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
-                                Text(appt.specialization, fontSize = 12.sp, color = Color(0xFF64748B))
+                                Text(appt.doctorName, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
+                                Text(appt.specialization, fontSize = 12.sp, color = appColors.textSecondary)
                             }
                         }
 
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 14.dp), color = Color(0xFFF1F5F9))
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 14.dp), color = appColors.cardBorder)
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
@@ -263,17 +265,17 @@ fun AppointmentDetailsScreen(
                             }
                             Spacer(Modifier.width(12.dp))
                             Column {
-                                Text(appt.patientName, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
-                                Text("Patient", fontSize = 12.sp, color = Color(0xFF64748B))
+                                Text(appt.patientName, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
+                                Text("Patient", fontSize = 12.sp, color = appColors.textSecondary)
                             }
                         }
 
                         if (appt.reason.isNotBlank()) {
                             Spacer(Modifier.height(14.dp))
-                            Surface(color = Color(0xFFF8FAFC), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            Surface(color = appColors.surface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(12.dp)) {
-                                    Text("Reason for Consultation:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF475569))
-                                    Text(appt.reason, fontSize = 13.sp, color = Color(0xFF334155))
+                                    Text("Reason for Consultation:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = appColors.textSecondary)
+                                    Text(appt.reason, fontSize = 13.sp, color = appColors.textPrimary)
                                 }
                             }
                         }
@@ -285,7 +287,7 @@ fun AppointmentDetailsScreen(
                 // Role-Based Action Controls
                 if (isDoctorView) {
                     // DOCTOR ACTIONS
-                    Text("Doctor Actions", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+                    Text("Doctor Actions", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
                     Spacer(Modifier.height(10.dp))
 
                     if (appt.appointmentStatus == "Pending" || appt.appointmentStatus == "Rescheduled") {

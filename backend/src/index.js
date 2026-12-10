@@ -3,9 +3,29 @@ const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
 
+function loadLocalEnv() {
+  const envPath = path.join(__dirname, '../.env');
+  if (!fs.existsSync(envPath)) return;
+  try {
+    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || !line.includes('=')) continue;
+      const eqIdx = line.indexOf('=');
+      const key = line.slice(0, eqIdx).trim();
+      const val = line.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+      if (key && process.env[key] === undefined) {
+        process.env[key] = val;
+      }
+    }
+  } catch (e) {}
+}
+loadLocalEnv();
+
 const authRoutes = require('./routes/authRoutes');
 const scanRoutes = require('./routes/scanRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
+const notificationRoutes = require('./routes/notificationRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -13,7 +33,7 @@ const PORT = process.env.PORT || 5000;
 // Enable CORS for web app and mobile client
 app.use(cors({
   origin: '*',
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization']
 }));
 
@@ -30,8 +50,13 @@ if (!fs.existsSync(tempDir)) {
 app.use('/api/auth', authRoutes);
 app.use('/api/scans', scanRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/notifications', notificationRoutes);
 
-// AI ASSISTANT KNOWLEDGE & CONVERSATIONAL API ENDPOINT (STEP 5)
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ONLINE', service: 'NeuroClean Backend API', port: PORT });
+});
+
+// AI ASSISTANT KNOWLEDGE & CONVERSATIONAL API ENDPOINT
 app.post('/api/ai/assistant', async (req, res) => {
   const { prompt, message, conversationHistory, resultContext } = req.body;
   const userQuery = message || prompt;
@@ -40,7 +65,6 @@ app.post('/api/ai/assistant', async (req, res) => {
     return res.status(400).json({ error: 'Message or prompt query is required.' });
   }
 
-  // Forward request to Python AI Microservice on http://127.0.0.1:5000/api/ai/assistant
   try {
     const http = require('http');
     const payload = JSON.stringify({
@@ -62,12 +86,12 @@ app.post('/api/ai/assistant', async (req, res) => {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(payload)
       },
-      timeout: 10000
+      timeout: 15000
     };
 
     const pyReq = http.request(options, (pyRes) => {
       let pyData = '';
-      pyRes.on('data', chunk => pyData += chunk);
+      pyRes.on('data', chunk => { pyData += chunk; });
       pyRes.on('end', () => {
         try {
           if (pyRes.statusCode === 200) {
@@ -80,19 +104,18 @@ app.post('/api/ai/assistant', async (req, res) => {
               status: parsed.status || 'SUCCESS',
               disclaimer: parsed.disclaimer || 'Clinical Disclaimer: The NeuroClean AI Assistant provides general educational information only. It does NOT replace medical evaluation, official radiological reports, or diagnosis by a licensed physician.'
             });
-          } else {
-            try {
-              const errParsed = JSON.parse(pyData);
-              return res.json({
-                question: userQuery,
-                reply: errParsed.reply || errParsed.answer || ('AI Service Error HTTP ' + pyRes.statusCode),
-                answer: errParsed.reply || errParsed.answer || ('AI Service Error HTTP ' + pyRes.statusCode),
-                provider: errParsed.provider || 'Google Gemini',
-                status: errParsed.status || 'ERROR',
-                disclaimer: 'Clinical Disclaimer: The NeuroClean AI Assistant provides general educational information only.'
-              });
-            } catch (_) {}
           }
+          try {
+            const errParsed = JSON.parse(pyData);
+            return res.json({
+              question: userQuery,
+              reply: errParsed.reply || errParsed.answer || ('AI Service Error HTTP ' + pyRes.statusCode),
+              answer: errParsed.reply || errParsed.answer || ('AI Service Error HTTP ' + pyRes.statusCode),
+              provider: errParsed.provider || 'Google Gemini',
+              status: errParsed.status || 'ERROR',
+              disclaimer: 'Clinical Disclaimer: The NeuroClean AI Assistant provides general educational information only.'
+            });
+          } catch (_) {}
         } catch (e) {}
         return res.json({
           question: userQuery,
@@ -130,65 +153,13 @@ app.post('/api/ai/assistant', async (req, res) => {
   }
 });
 
-function fallbackLocalAssistantResponse(req, res, userQuery, conversationHistory, resultContext) {
-  const queryLower = userQuery.toLowerCase().trim();
-
-  // Safety Guard 1: Medication / Dosage / Stopping drugs
-  if (queryLower.includes('dosage') || queryLower.includes('prescribe') || queryLower.includes('dose') ||
-      queryLower.includes('mg') || queryLower.includes('pill') || queryLower.includes('stop medication') || queryLower.includes('start medication')) {
-    return res.json({
-      question: userQuery,
-      reply: 'As an AI support assistant, I cannot prescribe medication, recommend specific drug dosages, or advise stopping or starting any medical treatment. Medication decisions must be made in direct consultation with a licensed physician or specialist.',
-      answer: 'As an AI support assistant, I cannot prescribe medication, recommend specific drug dosages, or advise stopping or starting any medical treatment. Medication decisions must be made in direct consultation with a licensed physician or specialist.',
-      provider: 'NeuroClean-Local-AI',
-      disclaimer: 'Clinical Disclaimer: The NeuroClean AI Assistant provides general educational information only. It does NOT replace medical evaluation, official radiological reports, or diagnosis by a licensed physician.'
-    });
+// Handle upload/multer and validation errors uniformly
+app.use((err, req, res, next) => {
+  if (err) {
+    return res.status(400).json({ error: 'please upload valid image', details: err.message });
   }
-
-  // Safety Guard 2: Diagnosis Certainty
-  if (queryLower.includes('definitely have') || queryLower.includes('do i have') || queryLower.includes('diagnose me') || queryLower.includes('confirm my illness')) {
-    let text = 'NeuroClean provides automated AI classification predictions, not clinical diagnoses. I cannot provide a medical diagnosis. Please consult a qualified doctor or neurologist for scan interpretation.';
-    if (resultContext && (resultContext.diseaseName || resultContext.prediction)) {
-      const pred = resultContext.diseaseName || resultContext.prediction;
-      text = "NeuroClean's AI model predicted " + pred + " with " + (resultContext.confidence || 0) + "% confidence. Please note that this is an AI classification prediction and NOT a confirmed clinical diagnosis. Only a qualified neurologist or doctor can diagnose a medical condition.";
-    }
-    return res.json({
-      question: userQuery,
-      reply: text,
-      answer: text,
-      provider: 'NeuroClean-Local-AI',
-      disclaimer: 'Clinical Disclaimer: The NeuroClean AI Assistant provides general educational information only. It does NOT replace medical evaluation, official radiological reports, or diagnosis by a licensed physician.'
-    });
-  }
-
-  // Result Context query
-  if ((queryLower.includes('result') || queryLower.includes('scan') || queryLower.includes('mean')) && resultContext && (resultContext.diseaseName || resultContext.prediction)) {
-    const pred = resultContext.diseaseName || resultContext.prediction;
-    const text = "For your " + (resultContext.bodyPart || 'Brain') + " scan, NeuroClean's AI model predicted " + pred + " with " + (resultContext.confidence || 0) + "% confidence (Severity: " + (resultContext.severity || 'Moderate') + ", Localization: " + (resultContext.localizationStatus || 'GRAD_CAM') + "). Important: This is an AI classification prediction generated by deep learning models. It is NOT a confirmed medical diagnosis.";
-    return res.json({
-      question: userQuery,
-      reply: text,
-      answer: text,
-      provider: 'NeuroClean-Local-AI',
-      disclaimer: 'Clinical Disclaimer: The NeuroClean AI Assistant provides general educational information only. It does NOT replace medical evaluation, official radiological reports, or diagnosis by a licensed physician.'
-    });
-  }
-
-  let answer = "NeuroClean AI Assistant provides educational guidance on medical imaging (MRI, X-ray), AI denoising, brain tumour classification (Glioma, Meningioma, Pituitary), and Grad-CAM attention heatmaps.";
-  if (queryLower.includes('mri')) {
-    answer = 'Magnetic Resonance Imaging (MRI) is a non-invasive medical imaging modality that uses strong magnetic fields and radiofrequency waves to produce detailed 2D/3D cross-sectional anatomical images of soft tissue structures.';
-  } else if (queryLower.includes('grad-cam') || queryLower.includes('heatmap') || queryLower.includes('overlay')) {
-    answer = 'Grad-CAM (Gradient-weighted Class Activation Mapping) is an explanatory AI technique used in NeuroClean. It highlights spatial regions in your scan that had the highest feature activation influence on the prediction. Crucial: The Grad-CAM heatmap shows AI attention and is NOT a pixel-perfect tumour boundary or ground-truth segmentation mask.';
-  }
-
-  return res.json({
-    question: userQuery,
-    reply: answer,
-    answer,
-    provider: 'NeuroClean-Local-AI',
-    disclaimer: 'Clinical Disclaimer: The NeuroClean AI Assistant provides general educational information only. It does NOT replace medical evaluation, official radiological reports, or diagnosis by a licensed physician.'
-  });
-}
+  next();
+});
 
 app.listen(PORT, () => {
   console.log(`[NeuroClean Shared Backend REST API] Server running on port ${PORT}`);

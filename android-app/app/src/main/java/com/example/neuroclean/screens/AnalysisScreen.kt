@@ -41,9 +41,12 @@ fun AnalysisScreen(
     mriImageUrl: String = "",
     storagePath: String = "",
     onFinished: (Bitmap?, Bitmap?, Double?, Double?, String, Float, String, Float) -> Unit,
-    onVerificationFailed: () -> Unit = {}
+    onVerificationFailed: () -> Unit = {},
+    onExtrasReady: (denoisingError: String?, gradCamOverlay: Bitmap?, gradCamHeatmap: Bitmap?, processingTimeMs: Long) -> Unit = { _, _, _, _ -> }
 ) {
     val context = LocalContext.current
+    val appColors = com.example.neuroclean.ui.theme.LocalAppColors.current
+    val strings = com.example.neuroclean.i18n.LocalAppStrings.current
     var isAnalyzing by remember { mutableStateOf(true) }
     var currentProgress by remember { mutableFloatStateOf(0f) }
     var statusMessage by remember { mutableStateOf("Preparing AI Model...") }
@@ -75,17 +78,18 @@ fun AnalysisScreen(
     )
 
     LaunchedEffect(selectedImageUri) {
+        val analysisStartMs = System.currentTimeMillis()
         android.util.Log.d("NeuroCleanStorage", "Analysis request for path: $storagePath | Download URL: $mriImageUrl")
 
         if (selectedImageUri == null) {
-            Toast.makeText(context, "MRI scan image file is missing or unreadable. Please select an MRI scan image.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, com.example.neuroclean.ai.validator.MedicalScanValidator.REJECTION_MESSAGE, Toast.LENGTH_SHORT).show()
             onVerificationFailed()
             return@LaunchedEffect
         }
 
         val original = loadBitmapFromUri(context, selectedImageUri)
         if (original == null) {
-            Toast.makeText(context, "Failed to load MRI image", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, com.example.neuroclean.ai.validator.MedicalScanValidator.REJECTION_MESSAGE, Toast.LENGTH_SHORT).show()
             onVerificationFailed()
             return@LaunchedEffect
         }
@@ -110,7 +114,7 @@ fun AnalysisScreen(
         
         // Requirement C: Image Validation - reject if invalid medical scan
         if (!validation.isValidMedicalScan) {
-            Toast.makeText(context, "Unsupported or unclear medical image", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, strings.invalidImageMessage, Toast.LENGTH_LONG).show()
             onVerificationFailed()
             return@LaunchedEffect
         }
@@ -139,12 +143,39 @@ fun AnalysisScreen(
         val analysisResult = successResult.result
 
         // Requirement C: Execute autoencoder.tflite for denoising across all valid medical scans asynchronously
+        var denoisingErrorMsg: String? = null
         val (denoised, calculatedPsnr, calculatedSsim) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            val denoiser = com.example.neuroclean.ai.denoising.TFliteMriDenoiser()
-            val denoisedResult: Bitmap? = denoiser.denoise(context, original)
-            val psnrVal = if (denoisedResult != null) calculatePSNR(original, denoisedResult) else null
-            val ssimVal = if (denoisedResult != null) calculateSSIM(original, denoisedResult) else null
-            Triple(denoisedResult, psnrVal, ssimVal)
+            try {
+                com.example.neuroclean.ai.denoising.TFliteMriDenoiser().use { denoiser ->
+                    val denoisedResult: Bitmap? = denoiser.denoise(context, original)
+                    if (denoisedResult != null) {
+                        val psnrVal = calculatePSNR(original, denoisedResult)
+                        val ssimVal = calculateSSIM(original, denoisedResult)
+                        android.util.Log.d("AnalysisScreen", "Denoising completed successfully. PSNR: ${String.format(java.util.Locale.US, "%.2f", psnrVal)} dB, SSIM: ${String.format(java.util.Locale.US, "%.4f", ssimVal)}")
+                        Triple(denoisedResult, psnrVal, ssimVal)
+                    } else {
+                        denoisingErrorMsg = denoiser.lastFailureReason ?: "Trained autoencoder model could not process this image."
+                        android.util.Log.w("AnalysisScreen", "Denoising returned null: $denoisingErrorMsg. Proceeding with original scan.")
+                        Triple(null, null, null)
+                    }
+                }
+            } catch (e: Exception) {
+                denoisingErrorMsg = "Denoising error (${e.javaClass.simpleName}): ${e.message}"
+                android.util.Log.e("AnalysisScreen", denoisingErrorMsg, e)
+                Triple(null, null, null)
+            }
+        }
+
+        // Generate Grad-CAM heatmap/overlay only when Brain tumour is detected (restricted to Brain MRI tumours)
+        val xaiResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.example.neuroclean.ai.xai.XaiEngine.generateXaiOverlay(
+                original = original,
+                scanType = scanType,
+                bodyPart = bodyPart,
+                prediction = analysisResult.diseaseName,
+                confidence = analysisResult.confidence,
+                modelName = analysisResult.modelUsed
+            )
         }
 
         currentProgress = 0.70f
@@ -166,6 +197,13 @@ fun AnalysisScreen(
 
         delay(400)
         isAnalyzing = false
+        val totalElapsedMs = (System.currentTimeMillis() - analysisStartMs).coerceAtLeast(1L)
+        onExtrasReady(
+            denoisingErrorMsg,
+            if (xaiResult.isLocalizationAvailable) xaiResult.highlightedBitmap else null,
+            if (xaiResult.isLocalizationAvailable) xaiResult.heatmapBitmap else null,
+            totalElapsedMs
+        )
         onFinished(
             original,
             denoised,
@@ -181,7 +219,7 @@ fun AnalysisScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.White)
+            .background(appColors.background)
             .padding(24.dp)
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -190,18 +228,18 @@ fun AnalysisScreen(
 
         // Header Title
         Text(
-            text = "AI MRI Analysis",
+            text = strings.aiAnalysisTitle,
             fontSize = 28.sp,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFF0F172A)
+            color = appColors.textPrimary
         )
 
         Spacer(Modifier.height(4.dp))
 
         Text(
-            text = "Deep Neural Network Tumor Diagnostics",
+            text = strings.aiAnalysisSubtitle,
             fontSize = 14.sp,
-            color = Color(0xFF64748B)
+            color = appColors.textSecondary
         )
 
         Spacer(Modifier.height(30.dp))
@@ -229,11 +267,11 @@ fun AnalysisScreen(
                     )
             )
 
-            // Inner White Card
+            // Inner Surface Card
             Surface(
                 modifier = Modifier.size(144.dp),
                 shape = CircleShape,
-                color = Color.White,
+                color = appColors.surface,
                 shadowElevation = 4.dp
             ) {
                 Column(
@@ -287,17 +325,17 @@ fun AnalysisScreen(
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
-            color = Color(0xFFF8FAFC),
-            border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+            color = appColors.cardBackground,
+            border = BorderStroke(1.dp, appColors.cardBorder)
         ) {
             Column(
                 modifier = Modifier.padding(20.dp)
             ) {
                 Text(
-                    text = "Diagnostic Pipeline",
+                    text = strings.diagnosticPipeline,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1E293B)
+                    color = appColors.textPrimary
                 )
 
                 Spacer(Modifier.height(14.dp))
@@ -323,14 +361,14 @@ fun AnalysisScreen(
             Icon(
                 imageVector = Icons.Default.Lock,
                 contentDescription = null,
-                tint = Color(0xFF64748B),
+                tint = appColors.textMuted,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                text = "Analysis locked until completion",
+                text = strings.analysisLockedNotice,
                 fontSize = 12.sp,
-                color = Color(0xFF64748B)
+                color = appColors.textMuted
             )
         }
 
@@ -340,6 +378,7 @@ fun AnalysisScreen(
 
 @Composable
 fun AnalysisStepRow(title: String, state: StepState) {
+    val appColors = com.example.neuroclean.ui.theme.LocalAppColors.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -357,34 +396,34 @@ fun AnalysisStepRow(title: String, state: StepState) {
                     text = title,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1E293B)
+                    color = appColors.textPrimary
                 )
             }
             StepState.IN_PROGRESS -> {
                 CircularProgressIndicator(
                     modifier = Modifier.size(20.dp),
                     strokeWidth = 2.5.dp,
-                    color = Color(0xFF2563EB)
+                    color = appColors.primary
                 )
                 Spacer(Modifier.width(12.dp))
                 Text(
                     text = title,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF2563EB)
+                    color = appColors.primary
                 )
             }
             StepState.PENDING -> {
                 Box(
                     modifier = Modifier
                         .size(20.dp)
-                        .background(Color(0xFFCBD5E1), CircleShape)
+                        .background(appColors.border, CircleShape)
                 )
                 Spacer(Modifier.width(12.dp))
                 Text(
                     text = title,
                     fontSize = 14.sp,
-                    color = Color(0xFF94A3B8)
+                    color = appColors.textMuted
                 )
             }
         }

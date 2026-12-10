@@ -1,11 +1,18 @@
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'neuroclean_clinical_secret_key_2026';
+const JWT_SECRET = process.env.JWT_SECRET || (
+  process.env.NODE_ENV === 'production'
+    ? (() => { throw new Error('JWT_SECRET must be set in production environment'); })()
+    : 'neuroclean_dev_local_secret_2026'
+);
+if (!process.env.JWT_SECRET) {
+  console.warn('[Security Notice] JWT_SECRET not set in environment; using local development fallback.');
+}
 
 function generateToken(user) {
   return jwt.sign(
-    { id: user.id, email: user.email, name: user.name },
+    { id: user.id, email: user.email, name: user.name, role: user.role || 'Patient' },
     JWT_SECRET,
     { expiresIn: '7d' }
   );

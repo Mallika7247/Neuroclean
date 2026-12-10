@@ -88,6 +88,13 @@ const ScanDB = {
       highlightedImageUrl: scanObj.highlightedImageUrl || null,
       tumourStatus: scanObj.tumourStatus || 'NO_TUMOUR_DETECTED', // 'TUMOUR_DETECTED' | 'NO_TUMOUR_DETECTED' | 'NOT_IMPLEMENTED'
       tumourConfidence: scanObj.tumourConfidence !== undefined ? scanObj.tumourConfidence : 0,
+      psnr: scanObj.psnr !== undefined ? scanObj.psnr : null,
+      ssim: scanObj.ssim !== undefined ? scanObj.ssim : null,
+      diseaseName: scanObj.diseaseName || scanObj.tumourStatus || 'Analysis Complete',
+      confidence: scanObj.confidence !== undefined ? scanObj.confidence : (scanObj.tumourConfidence || 0),
+      classProbabilities: scanObj.classProbabilities || null,
+      severity: scanObj.severity || 'Low',
+      affectedRegion: scanObj.affectedRegion || 'N/A',
       reportUrl: scanObj.reportUrl || null,
       createdAt: new Date().toISOString(),
       processingStatus: scanObj.processingStatus || 'COMPLETED', // 'QUEUED' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | 'AI_NOT_IMPLEMENTED'

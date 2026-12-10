@@ -51,6 +51,7 @@ object BackendRepository {
         patientName: String,
         originalImageUrl: String,
         processedScanUrl: String = "",
+        highlightedScanUrl: String = "",
         aiAnalysis: String,
         confidence: Float,
         bodyPart: String,
@@ -58,14 +59,16 @@ object BackendRepository {
         disease: String,
         severity: String,
         specialistRecommendation: String,
-        psnr: Double = 34.0,
-        ssim: Double = 0.94,
+        psnr: Double? = null,
+        ssim: Double? = null,
         onSuccess: () -> Unit = {},
         onFailure: (String) -> Unit = {}
     ) {
         val currentUid = if (patientId.isNotBlank()) patientId else (auth.currentUser?.uid ?: "anonymous")
         val timestamp = Timestamp.now()
 
+        val denoisedUrlOrNull = processedScanUrl.takeIf { it.isNotBlank() }
+        val highlightedUrlOrNull = highlightedScanUrl.takeIf { it.isNotBlank() }
         val record = mapOf(
             "reportId" to reportId,
             "patientId" to currentUid,
@@ -74,8 +77,10 @@ object BackendRepository {
             "imageUrl" to originalImageUrl,
             "originalImageUrl" to originalImageUrl,
             "mriImageUrl" to originalImageUrl,
-            "processedScanUrl" to if (processedScanUrl.isNotBlank()) processedScanUrl else originalImageUrl,
-            "highlightedImageUrl" to if (processedScanUrl.isNotBlank()) processedScanUrl else originalImageUrl,
+            "denoisedImageUrl" to denoisedUrlOrNull,
+            "processedScanUrl" to denoisedUrlOrNull,
+            "highlightedImageUrl" to highlightedUrlOrNull,
+            "denoisingStatus" to if (denoisedUrlOrNull != null) "COMPLETED" else "NOT_AVAILABLE",
             "aiAnalysis" to aiAnalysis,
             "predictionResult" to aiAnalysis,
             "tumorType" to disease,

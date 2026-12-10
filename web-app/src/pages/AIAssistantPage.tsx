@@ -100,14 +100,14 @@ export const AIAssistantPage: React.FC<AIAssistantPageProps> = ({ initialScanCon
           style={{
             marginTop: 10,
             padding: '10px 14px',
-            backgroundColor: '#FFFBEB',
-            border: '1px solid #FDE68A',
+            backgroundColor: 'var(--status-warning-bg)',
+            border: '1px solid var(--status-warning-border)',
             borderRadius: 'var(--radius-md)',
             display: 'flex',
             alignItems: 'center',
             gap: 10,
             fontSize: '0.825rem',
-            color: '#92400E'
+            color: 'var(--status-warning-text)'
           }}
         >
           <ShieldAlert size={18} style={{ flexShrink: 0 }} />

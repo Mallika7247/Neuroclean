@@ -40,6 +40,8 @@ fun AppointmentHistoryScreen(
     viewModel: AppointmentViewModel = viewModel()
 ) {
     val context = LocalContext.current
+    val appColors = com.example.neuroclean.ui.theme.LocalAppColors.current
+    val strings = com.example.neuroclean.i18n.LocalAppStrings.current
     val auth = FirebaseAuth.getInstance()
     val currentUser = auth.currentUser
     val userId = currentUser?.uid ?: "user_demo"
@@ -70,10 +72,10 @@ fun AppointmentHistoryScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "My Appointments",
+                        text = strings.myAppointmentsTitle,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
+                        color = appColors.textPrimary
                     )
                 },
                 navigationIcon = {
@@ -81,14 +83,14 @@ fun AppointmentHistoryScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = Color(0xFF0F172A)
+                            tint = appColors.textPrimary
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = appColors.surface)
             )
         },
-        containerColor = Color(0xFFFAFAFC)
+        containerColor = appColors.background
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -99,8 +101,8 @@ fun AppointmentHistoryScreen(
             // Tab Header (Upcoming vs Past)
             PrimaryTabRow(
                 selectedTabIndex = selectedTab,
-                containerColor = Color.White,
-                contentColor = Color(0xFF2563EB)
+                containerColor = appColors.surface,
+                contentColor = appColors.primary
             ) {
                 Tab(
                     selected = selectedTab == 0,
@@ -273,11 +275,12 @@ fun AppointmentCard(
         else -> Color(0xFFF1F5F9) to Color(0xFF475569)
     }
 
+    val appColors = com.example.neuroclean.ui.theme.LocalAppColors.current
     Surface(
         modifier = Modifier.fillMaxWidth().clickable { onClick() },
         shape = RoundedCornerShape(20.dp),
-        color = Color.White,
-        border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+        color = appColors.cardBackground,
+        border = BorderStroke(1.dp, appColors.cardBorder),
         shadowElevation = 2.dp
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -289,14 +292,14 @@ fun AppointmentCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         shape = CircleShape,
-                        color = Color(0xFFDBEAFE),
+                        color = appColors.primaryLight,
                         modifier = Modifier.size(44.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.MedicalServices,
                                 contentDescription = null,
-                                tint = Color(0xFF1D4ED8),
+                                tint = appColors.primary,
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -307,12 +310,12 @@ fun AppointmentCard(
                             text = appointment.doctorName,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A)
+                            color = appColors.textPrimary
                         )
                         Text(
                             text = appointment.specialization,
                             fontSize = 12.sp,
-                            color = Color(0xFF2563EB),
+                            color = appColors.primary,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -333,7 +336,7 @@ fun AppointmentCard(
             }
 
             Spacer(Modifier.height(14.dp))
-            HorizontalDivider(color = Color(0xFFF1F5F9))
+            HorizontalDivider(color = appColors.cardBorder)
             Spacer(Modifier.height(12.dp))
 
             Row(
@@ -341,15 +344,15 @@ fun AppointmentCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.CalendarToday, contentDescription = null, tint = Color(0xFF64748B), modifier = Modifier.size(14.dp))
+                    Icon(Icons.Default.CalendarToday, contentDescription = null, tint = appColors.textMuted, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(appointment.appointmentDate, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0F172A))
+                    Text(appointment.appointmentDate, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = appColors.textPrimary)
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Schedule, contentDescription = null, tint = Color(0xFF64748B), modifier = Modifier.size(14.dp))
+                    Icon(Icons.Default.Schedule, contentDescription = null, tint = appColors.textMuted, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(appointment.appointmentTime, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0F172A))
+                    Text(appointment.appointmentTime, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = appColors.textPrimary)
                 }
             }
 

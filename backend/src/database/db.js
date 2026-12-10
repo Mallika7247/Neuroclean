@@ -4,23 +4,40 @@ const path = require('path');
 const DB_DIR = path.join(__dirname, '../../database');
 const DB_FILE = path.join(DB_DIR, 'neuroclean.json');
 
-// Ensure database directory exists
 if (!fs.existsSync(DB_DIR)) {
   fs.mkdirSync(DB_DIR, { recursive: true });
 }
+
+const DEFAULT_PREFERENCES = {
+  themeMode: 'light', // 'light' | 'dark' | 'system'
+  language: 'en', // 'en' | 'te' | 'hi'
+  notificationsEnabled: true,
+  scanCompletionAlerts: true,
+  reportAlerts: true,
+  generalAlerts: true,
+  shareAnalytics: false,
+  shareWithDoctor: true,
+  encryptLocalCache: true
+};
 
 function loadDB() {
   if (fs.existsSync(DB_FILE)) {
     try {
       const data = fs.readFileSync(DB_FILE, 'utf8');
-      return JSON.parse(data);
+      const parsed = JSON.parse(data);
+      return {
+        users: Array.isArray(parsed.users) ? parsed.users : [],
+        scans: Array.isArray(parsed.scans) ? parsed.scans : [],
+        notifications: Array.isArray(parsed.notifications) ? parsed.notifications : []
+      };
     } catch (err) {
       console.error('[DB] Error loading database file, initializing clean database:', err);
     }
   }
   return {
     users: [],
-    scans: []
+    scans: [],
+    notifications: []
   };
 }
 
@@ -36,7 +53,6 @@ function saveDB() {
   }
 }
 
-// User Data Access Methods
 const UserDB = {
   findByEmail(email) {
     if (!email) return null;
@@ -48,20 +64,51 @@ const UserDB = {
   },
 
   create(userObj) {
+    const allowedRole = userObj.role === 'Doctor' ? 'Doctor' : 'Patient';
     const user = {
       id: `usr_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
       name: userObj.name,
       email: userObj.email.toLowerCase(),
+      role: allowedRole,
+      phone: userObj.phone || '',
+      specialization: allowedRole === 'Doctor' ? (userObj.specialization || 'Radiology / Neurology') : '',
       passwordHash: userObj.passwordHash,
+      preferences: { ...DEFAULT_PREFERENCES, ...(userObj.preferences || {}) },
       createdAt: new Date().toISOString()
     };
     dbCache.users.push(user);
     saveDB();
     return user;
+  },
+
+  update(id, fields) {
+    const idx = dbCache.users.findIndex(u => u.id === id);
+    if (idx === -1) return null;
+    const current = dbCache.users[idx];
+    const updated = {
+      ...current,
+      ...fields,
+      preferences: fields.preferences
+        ? { ...DEFAULT_PREFERENCES, ...(current.preferences || {}), ...fields.preferences }
+        : { ...DEFAULT_PREFERENCES, ...(current.preferences || {}) },
+      updatedAt: new Date().toISOString()
+    };
+    dbCache.users[idx] = updated;
+    saveDB();
+    return updated;
+  },
+
+  delete(id) {
+    const before = dbCache.users.length;
+    dbCache.users = dbCache.users.filter(u => u.id !== id);
+    dbCache.scans = dbCache.scans.filter(s => s.userId !== id);
+    dbCache.notifications = dbCache.notifications.filter(n => n.userId !== id);
+    const removed = dbCache.users.length < before;
+    if (removed) saveDB();
+    return removed;
   }
 };
 
-// Scan Data Access Methods
 const ScanDB = {
   findByUserId(userId) {
     return dbCache.scans
@@ -69,8 +116,38 @@ const ScanDB = {
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   },
 
-  findByIdAndUser(scanId, userId) {
-    return dbCache.scans.find(s => s.id === scanId && s.userId === userId) || null;
+  findClinicalForDoctor(doctorUserId) {
+    return dbCache.scans
+      .filter(s => {
+        if (s.userId === doctorUserId) return true;
+        const owner = UserDB.findById(s.userId);
+        // Doctors can view Patient scans only when sharing consent is enabled
+        return (
+          owner &&
+          owner.role === 'Patient' &&
+          owner.preferences?.shareWithDoctor !== false &&
+          s.shareWithDoctor !== false
+        );
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  },
+
+  findByIdAndUser(scanId, userId, role = 'Patient') {
+    const scan = dbCache.scans.find(s => s.id === scanId) || null;
+    if (!scan) return null;
+    if (scan.userId === userId) return scan;
+    if (role === 'Doctor') {
+      const owner = UserDB.findById(scan.userId);
+      if (
+        owner &&
+        owner.role === 'Patient' &&
+        owner.preferences?.shareWithDoctor !== false &&
+        scan.shareWithDoctor !== false
+      ) {
+        return scan;
+      }
+    }
+    return null;
   },
 
   findById(scanId) {
@@ -81,13 +158,31 @@ const ScanDB = {
     const scanRecord = {
       id: scanObj.id || `scn_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
       userId: scanObj.userId,
+      patientName: scanObj.patientName || null,
       scanType: scanObj.scanType || 'MRI',
       detectedBodyPart: scanObj.detectedBodyPart || 'Unspecified',
+      bodyPartConfidence: scanObj.bodyPartConfidence !== undefined ? scanObj.bodyPartConfidence : null,
       originalImageUrl: scanObj.originalImageUrl,
       denoisedImageUrl: scanObj.denoisedImageUrl || null,
       highlightedImageUrl: scanObj.highlightedImageUrl || null,
+      heatmapImageUrl: scanObj.heatmapImageUrl || null,
+      denoisingStatus: scanObj.denoisingStatus || (scanObj.denoisedImageUrl ? 'COMPLETED' : 'FAILED'),
+      denoisingError: scanObj.denoisingError || null,
+      denoisingTimeMs: scanObj.denoisingTimeMs !== undefined ? scanObj.denoisingTimeMs : null,
+      processingTimeMs: scanObj.processingTimeMs !== undefined ? scanObj.processingTimeMs : null,
+      localizationAvailable: Boolean(scanObj.localizationAvailable),
+      localizationStatus: scanObj.localizationStatus || 'NOT_APPLICABLE',
+      localizationMethod: scanObj.localizationMethod || 'NONE',
+      localizationWarning: scanObj.localizationWarning || null,
       tumourStatus: scanObj.tumourStatus || 'NO_TUMOUR_DETECTED',
       tumourConfidence: scanObj.tumourConfidence !== undefined ? scanObj.tumourConfidence : 0,
+      psnr: scanObj.psnr !== undefined ? scanObj.psnr : null,
+      ssim: scanObj.ssim !== undefined ? scanObj.ssim : null,
+      diseaseName: scanObj.diseaseName || scanObj.tumourStatus || 'Analysis Complete',
+      confidence: scanObj.confidence !== undefined ? scanObj.confidence : (scanObj.tumourConfidence || 0),
+      classProbabilities: scanObj.classProbabilities || null,
+      severity: scanObj.severity || 'Low',
+      affectedRegion: scanObj.affectedRegion || 'N/A',
       reportUrl: scanObj.reportUrl || null,
       createdAt: new Date().toISOString(),
       processingStatus: scanObj.processingStatus || 'COMPLETED',
@@ -122,6 +217,13 @@ const ScanDB = {
     return deleted;
   },
 
+  deleteAllByUserId(userId) {
+    const removed = dbCache.scans.filter(s => s.userId === userId);
+    dbCache.scans = dbCache.scans.filter(s => s.userId !== userId);
+    if (removed.length > 0) saveDB();
+    return removed.map(s => s.id);
+  },
+
   getStatsByUserId(userId) {
     const userScans = dbCache.scans.filter(s => s.userId === userId);
     const totalScans = userScans.length;
@@ -136,7 +238,61 @@ const ScanDB = {
   }
 };
 
+const NotificationDB = {
+  findByUserId(userId) {
+    return dbCache.notifications
+      .filter(n => n.userId === userId)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  },
+
+  create({ userId, title, message, type = 'GENERAL', scanId = null }) {
+    const item = {
+      id: `ntf_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+      userId,
+      title,
+      message,
+      type, // 'SCAN_COMPLETE' | 'REPORT_READY' | 'GENERAL'
+      scanId,
+      isRead: false,
+      createdAt: new Date().toISOString()
+    };
+    dbCache.notifications.push(item);
+    saveDB();
+    return item;
+  },
+
+  markAsRead(id, userId) {
+    const idx = dbCache.notifications.findIndex(n => n.id === id && n.userId === userId);
+    if (idx === -1) return null;
+    dbCache.notifications[idx].isRead = true;
+    saveDB();
+    return dbCache.notifications[idx];
+  },
+
+  markAllAsRead(userId) {
+    let changed = 0;
+    dbCache.notifications.forEach(n => {
+      if (n.userId === userId && !n.isRead) {
+        n.isRead = true;
+        changed++;
+      }
+    });
+    if (changed > 0) saveDB();
+    return changed;
+  },
+
+  delete(id, userId) {
+    const before = dbCache.notifications.length;
+    dbCache.notifications = dbCache.notifications.filter(n => !(n.id === id && n.userId === userId));
+    const removed = dbCache.notifications.length < before;
+    if (removed) saveDB();
+    return removed;
+  }
+};
+
 module.exports = {
+  DEFAULT_PREFERENCES,
   UserDB,
-  ScanDB
+  ScanDB,
+  NotificationDB
 };

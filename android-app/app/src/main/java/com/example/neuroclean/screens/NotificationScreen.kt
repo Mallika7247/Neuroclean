@@ -58,6 +58,7 @@ fun NotificationScreen(
     onBack: () -> Unit
 ) {
     val appColors = LocalAppColors.current
+    val strings = com.example.neuroclean.i18n.LocalAppStrings.current
     val context = LocalContext.current
     val firestore = FirebaseFirestore.getInstance()
     val auth = FirebaseAuth.getInstance()
@@ -74,9 +75,15 @@ fun NotificationScreen(
     var notifications by remember { mutableStateOf<List<NotificationModel>>(emptyList()) }
     var isLoadingNotifications by remember { mutableStateOf(true) }
 
-    // Real-Time Firestore Snapshot Listener for Notifications (Requirement Part 1: #2, #7 - sorted latest first)
+    // Real-Time Firestore Snapshot Listener scoped strictly to the signed-in user
     DisposableEffect(userId) {
+        if (currentUser == null) {
+            notifications = emptyList()
+            isLoadingNotifications = false
+            return@DisposableEffect onDispose {}
+        }
         val listener = firestore.collection("notifications")
+            .whereEqualTo("userId", userId)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     isLoadingNotifications = false
@@ -100,8 +107,7 @@ fun NotificationScreen(
                         } catch (e: Exception) {
                             null
                         }
-                    }.filter { it.userId.isEmpty() || it.userId == userId || it.userId == "all" || it.userId == "broadcast" }
-                    .sortedByDescending { it.timestamp.seconds }
+                    }.sortedByDescending { it.timestamp.seconds }
 
                     notifications = list
                     isLoadingNotifications = false
@@ -135,7 +141,7 @@ fun NotificationScreen(
             }
             Spacer(Modifier.width(4.dp))
             Text(
-                text = "Back to Dashboard",
+                text = strings.backToDashboard,
                 fontSize = 15.sp,
                 color = appColors.primary,
                 fontWeight = FontWeight.SemiBold,
@@ -153,7 +159,7 @@ fun NotificationScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "Medical Center",
+                    text = strings.notificationsTitle,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
                     color = appColors.textPrimary

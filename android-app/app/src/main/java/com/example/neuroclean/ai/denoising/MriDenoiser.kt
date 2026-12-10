@@ -10,7 +10,8 @@ import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import kotlin.math.roundToInt
 
-interface MriDenoiser : AutoCloseable {
+interface MriDenoiser : java.io.Closeable, AutoCloseable {
+    val lastFailureReason: String?
     fun initialize(context: Context)
     fun denoise(context: Context, inputBitmap: Bitmap): Bitmap?
 }
@@ -18,6 +19,8 @@ interface MriDenoiser : AutoCloseable {
 class TFliteMriDenoiser : MriDenoiser {
     private var interpreter: Interpreter? = null
     private var modelLoaded = false
+    override var lastFailureReason: String? = null
+        private set
 
     override fun initialize(context: Context) {
         if (modelLoaded && interpreter != null) return
@@ -29,9 +32,12 @@ class TFliteMriDenoiser : MriDenoiser {
             }
             interpreter = Interpreter(modelBuffer, options)
             modelLoaded = true
+            lastFailureReason = null
             Log.d(TAG, "autoencoder.tflite loaded successfully.")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to load autoencoder.tflite: ${e.message}", e)
+            val reason = "Failed to load $MODEL_FILE_NAME (${e.javaClass.simpleName}): ${e.message}"
+            Log.e(TAG, reason, e)
+            lastFailureReason = reason
             modelLoaded = false
         }
     }
@@ -46,11 +52,29 @@ class TFliteMriDenoiser : MriDenoiser {
     }
 
     override fun denoise(context: Context, inputBitmap: Bitmap): Bitmap? {
+        if (inputBitmap.isRecycled) {
+            val reason = "Denoising aborted: Input bitmap is already recycled."
+            Log.e(TAG, reason)
+            lastFailureReason = reason
+            return null
+        }
+        if (inputBitmap.width <= 0 || inputBitmap.height <= 0) {
+            val reason = "Denoising aborted: Invalid input bitmap dimensions (${inputBitmap.width}x${inputBitmap.height})."
+            Log.e(TAG, reason)
+            lastFailureReason = reason
+            return null
+        }
+
         if (!modelLoaded || interpreter == null) {
             initialize(context)
         }
 
-        val currentInterpreter = interpreter ?: return null
+        val currentInterpreter = interpreter ?: run {
+            val reason = "Denoising aborted: $MODEL_FILE_NAME interpreter is null. ${lastFailureReason ?: ""}".trim()
+            Log.e(TAG, reason)
+            lastFailureReason = reason
+            return null
+        }
 
         return try {
             val origW = inputBitmap.width
@@ -160,9 +184,17 @@ class TFliteMriDenoiser : MriDenoiser {
             }
 
             Log.d(TAG, "TFLite aspect-ratio preserving letterbox autoencoder denoising completed successfully. Output: ${rawDenoised.width}x${rawDenoised.height}")
+            lastFailureReason = null
             rawDenoised
+        } catch (e: OutOfMemoryError) {
+            val reason = "OutOfMemoryError during TFLite denoising: ${e.message}"
+            Log.e(TAG, reason, e)
+            lastFailureReason = reason
+            null
         } catch (e: Exception) {
-            Log.e(TAG, "Error executing TFLite denoising model: ${e.message}", e)
+            val reason = "Error executing TFLite denoising model (${e.javaClass.simpleName}): ${e.message}"
+            Log.e(TAG, reason, e)
+            lastFailureReason = reason
             null
         }
     }

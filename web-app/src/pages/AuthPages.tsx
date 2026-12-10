@@ -2,38 +2,35 @@ import React, { useState } from 'react';
 import { NeuroCleanLogo } from '../components/NeuroCleanLogo';
 import { loginUser, registerUser, forgotPassword } from '../services/api';
 import { User } from '../types';
+import { TranslationBundle } from '../i18n/translations';
 
 interface AuthPagesProps {
   initialMode?: 'portal' | 'login' | 'register' | 'forgot';
   onLoginSuccess: (user: User) => void;
+  t: TranslationBundle;
 }
 
 export const AuthPages: React.FC<AuthPagesProps> = ({
   initialMode = 'portal',
-  onLoginSuccess
+  onLoginSuccess,
+  t
 }) => {
   const [mode, setMode] = useState<'portal' | 'login' | 'register' | 'forgot'>(initialMode);
   const [selectedRole, setSelectedRole] = useState<'Doctor' | 'Patient'>('Doctor');
-  
-  // Form state
-  const [name, setName] = useState('Dr. Sarah Jenkins');
-  const [email, setEmail] = useState('sarah.jenkins@hospital.org');
-  const [password, setPassword] = useState('password123');
-  const [confirmPassword, setConfirmPassword] = useState('password123');
-  
+
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const handleSelectPortal = (role: 'Doctor' | 'Patient') => {
     setSelectedRole(role);
-    if (role === 'Patient') {
-      setEmail('john.doe@hospital.org');
-      setName('John Doe');
-    } else {
-      setEmail('sarah.jenkins@hospital.org');
-      setName('Dr. Sarah Jenkins');
-    }
+    setError(null);
+    setSuccessMsg(null);
     setMode('login');
   };
 
@@ -43,7 +40,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
     setLoading(true);
     try {
       const res = await loginUser(email, password);
-      onLoginSuccess({ ...res.user, role: selectedRole });
+      onLoginSuccess({ ...res.user, role: res.user.role || selectedRole });
     } catch (err: any) {
       setError(err.message || 'Failed to login');
     } finally {
@@ -55,13 +52,17 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
     e.preventDefault();
     setError(null);
     if (password !== confirmPassword) {
-      setError('Passwords do not match.');
+      setError(t.errors.passwordMismatch);
+      return;
+    }
+    if (password.length < 6) {
+      setError(t.errors.passwordShort);
       return;
     }
     setLoading(true);
     try {
-      const res = await registerUser(name, email, password);
-      onLoginSuccess({ ...res.user, role: selectedRole });
+      const res = await registerUser(name, email, password, selectedRole);
+      onLoginSuccess({ ...res.user, role: res.user.role || selectedRole });
     } catch (err: any) {
       setError(err.message || 'Registration failed');
     } finally {
@@ -109,7 +110,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
             NEUROCLEAN
           </h2>
           <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', marginTop: 4 }}>
-            AI Medical Image Support Platform
+            {t.auth.subtitle}
           </p>
         </div>
 
@@ -117,10 +118,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
           <div
             style={{
               padding: '10px 14px',
-              backgroundColor: 'var(--status-alert-bg)',
-              color: 'var(--status-alert-text)',
+              backgroundColor: 'var(--status-danger-bg)',
+              color: 'var(--status-danger-text)',
               borderRadius: 'var(--radius-md)',
-              border: '1px solid var(--status-alert-border)',
+              border: '1px solid var(--status-danger-border)',
               fontSize: '0.875rem',
               marginBottom: 20
             }}
@@ -150,10 +151,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
           <div>
             <div style={{ marginBottom: 24, textAlign: 'center' }}>
               <h3 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--text-dark)', marginBottom: 4 }}>
-                Select Your Clinical Portal
+                {t.auth.selectPortal}
               </h3>
               <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-                Choose your access level to continue to sign in.
+                {t.auth.selectRoleHint}
               </p>
             </div>
 
@@ -163,8 +164,8 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
                 style={{
                   padding: '20px',
                   borderRadius: 'var(--radius-md)',
-                  border: '1.5px solid var(--border-color)',
-                  backgroundColor: 'white',
+                  border: '1.5px solid var(--border-light)',
+                  backgroundColor: 'var(--bg-main)',
                   cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
@@ -172,12 +173,12 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
                   transition: 'all 0.2s ease'
                 }}
               >
-                <div style={{ width: 44, height: 44, borderRadius: '50%', backgroundColor: '#E0F2FE', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#0369A1', fontWeight: 700 }}>
+                <div style={{ width: 44, height: 44, borderRadius: '50%', backgroundColor: 'var(--primary-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--primary-blue)', fontWeight: 700, flexShrink: 0 }}>
                   DR
                 </div>
                 <div>
-                  <h4 style={{ fontSize: '1.05rem', fontWeight: 600, color: 'var(--text-dark)', marginBottom: 2 }}>Doctor Portal</h4>
-                  <p style={{ fontSize: '0.825rem', color: 'var(--text-muted)' }}>Analyze MRI scans, denoising, and clinical reports</p>
+                  <h4 style={{ fontSize: '1.05rem', fontWeight: 600, color: 'var(--text-dark)', marginBottom: 2 }}>{t.auth.doctorPortal}</h4>
+                  <p style={{ fontSize: '0.825rem', color: 'var(--text-muted)' }}>{t.auth.doctorDesc}</p>
                 </div>
               </div>
 
@@ -186,8 +187,8 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
                 style={{
                   padding: '20px',
                   borderRadius: 'var(--radius-md)',
-                  border: '1.5px solid var(--border-color)',
-                  backgroundColor: 'white',
+                  border: '1.5px solid var(--border-light)',
+                  backgroundColor: 'var(--bg-main)',
                   cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
@@ -195,12 +196,12 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
                   transition: 'all 0.2s ease'
                 }}
               >
-                <div style={{ width: 44, height: 44, borderRadius: '50%', backgroundColor: '#DCFCE7', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#15803D', fontWeight: 700 }}>
+                <div style={{ width: 44, height: 44, borderRadius: '50%', backgroundColor: 'var(--status-success-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--status-success-text)', fontWeight: 700, flexShrink: 0 }}>
                   PT
                 </div>
                 <div>
-                  <h4 style={{ fontSize: '1.05rem', fontWeight: 600, color: 'var(--text-dark)', marginBottom: 2 }}>Patient Portal</h4>
-                  <p style={{ fontSize: '0.825rem', color: 'var(--text-muted)' }}>Upload MRI/X-Ray scans and view diagnostic reports</p>
+                  <h4 style={{ fontSize: '1.05rem', fontWeight: 600, color: 'var(--text-dark)', marginBottom: 2 }}>{t.auth.patientPortal}</h4>
+                  <p style={{ fontSize: '0.825rem', color: 'var(--text-muted)' }}>{t.auth.patientDesc}</p>
                 </div>
               </div>
             </div>
@@ -213,108 +214,19 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
             <div style={{ marginBottom: 20 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                 <h3 style={{ fontSize: '1.2rem', fontWeight: 600, color: 'var(--text-dark)' }}>
-                  {selectedRole} Sign In
+                  {selectedRole} {t.auth.signIn}
                 </h3>
-                <span style={{ fontSize: '0.75rem', fontWeight: 600, padding: '3px 8px', borderRadius: 6, backgroundColor: selectedRole === 'Doctor' ? '#E0F2FE' : '#DCFCE7', color: selectedRole === 'Doctor' ? '#0369A1' : '#15803D' }}>
+                <span className="badge badge-blue">
                   {selectedRole.toUpperCase()} PORTAL
                 </span>
               </div>
               <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-                Enter your credentials to access clinical tools.
+                {t.auth.selectRoleHint}
               </p>
             </div>
 
             <div className="form-group">
-              <label className="form-label">Email Address</label>
-              <input
-                type="email"
-                required
-                className="form-input"
-                placeholder="doctor@hospital.org"
-                value={email}
-                onChange={e => setEmail(e.target.value)}
-              />
-            </div>
-
-            <div className="form-group">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <label className="form-label" style={{ marginBottom: 0 }}>Password</label>
-                <button
-                  type="button"
-                  onClick={() => { setError(null); setSuccessMsg(null); setMode('forgot'); }}
-                  style={{ background: 'none', border: 'none', color: 'var(--primary-blue)', fontSize: '0.8rem', cursor: 'pointer', fontWeight: 500 }}
-                >
-                  Forgot Password?
-                </button>
-              </div>
-              <input
-                type="password"
-                required
-                className="form-input"
-                placeholder="ïïïïïïïï"
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="btn-primary"
-              style={{ width: '100%', marginTop: 8, padding: '12px 0' }}
-            >
-              {loading ? 'Authenticating...' : `Sign In as ${selectedRole}`}
-            </button>
-
-            <div style={{ textAlign: 'center', marginTop: 20, fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-              Don't have a clinical account?{' '}
-              <button
-                type="button"
-                onClick={() => { setError(null); setSuccessMsg(null); setMode('register'); }}
-                style={{ background: 'none', border: 'none', color: 'var(--primary-blue)', fontWeight: 600, cursor: 'pointer' }}
-              >
-                Register
-              </button>
-            </div>
-
-            <div style={{ textAlign: 'center', marginTop: 14, fontSize: '0.825rem' }}>
-              <button
-                type="button"
-                onClick={() => { setError(null); setSuccessMsg(null); setMode('portal'); }}
-                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}
-              >
-                ? Change Portal
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* REGISTER FORM */}
-        {mode === 'register' && (
-          <form onSubmit={handleRegisterSubmit}>
-            <div style={{ marginBottom: 20 }}>
-              <h3 style={{ fontSize: '1.2rem', fontWeight: 600, color: 'var(--text-dark)', marginBottom: 4 }}>
-                Create {selectedRole} Account
-              </h3>
-              <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-                Register to save MRI/X-Ray scan records.
-              </p>
-            </div>
-
-            <div className="form-group">
-              <label className="form-label">Full Name & Title</label>
-              <input
-                type="text"
-                required
-                className="form-input"
-                placeholder="Dr. John Doe"
-                value={name}
-                onChange={e => setName(e.target.value)}
-              />
-            </div>
-
-            <div className="form-group">
-              <label className="form-label">Email Address</label>
+              <label className="form-label">{t.auth.email}</label>
               <input
                 type="email"
                 required
@@ -326,24 +238,112 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
             </div>
 
             <div className="form-group">
-              <label className="form-label">Password</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <label className="form-label" style={{ marginBottom: 0 }}>{t.auth.password}</label>
+                <button
+                  type="button"
+                  onClick={() => { setError(null); setSuccessMsg(null); setMode('forgot'); }}
+                  style={{ background: 'none', border: 'none', color: 'var(--primary-blue)', fontSize: '0.8rem', cursor: 'pointer', fontWeight: 500 }}
+                >
+                  {t.auth.forgotPassword}
+                </button>
+              </div>
               <input
                 type="password"
                 required
                 className="form-input"
-                placeholder="ïïïïïïïï"
+                placeholder="‚Ä¢‚Ä¢‚Ä¢‚Ä¢‚Ä¢‚Ä¢‚Ä¢‚Ä¢"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="btn-primary"
+              style={{ width: '100%', marginTop: 8, padding: '12px 0' }}
+            >
+              {loading ? t.auth.authenticating : `${t.auth.signIn} (${selectedRole})`}
+            </button>
+
+            <div style={{ textAlign: 'center', marginTop: 20, fontSize: '0.875rem', color: 'var(--text-muted)' }}>
+              <button
+                type="button"
+                onClick={() => { setError(null); setSuccessMsg(null); setMode('register'); }}
+                style={{ background: 'none', border: 'none', color: 'var(--primary-blue)', fontWeight: 600, cursor: 'pointer' }}
+              >
+                {t.auth.register}
+              </button>
+            </div>
+
+            <div style={{ textAlign: 'center', marginTop: 12, fontSize: '0.825rem' }}>
+              <button
+                type="button"
+                onClick={() => { setError(null); setSuccessMsg(null); setMode('portal'); }}
+                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}
+              >
+                ‚Üê {t.auth.changePortal}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* REGISTER FORM */}
+        {mode === 'register' && (
+          <form onSubmit={handleRegisterSubmit}>
+            <div style={{ marginBottom: 20 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <h3 style={{ fontSize: '1.2rem', fontWeight: 600, color: 'var(--text-dark)' }}>
+                  {t.auth.createAccount}
+                </h3>
+                <span className="badge badge-blue">{selectedRole.toUpperCase()}</span>
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">{t.auth.fullName}</label>
+              <input
+                type="text"
+                required
+                className="form-input"
+                placeholder={selectedRole === 'Doctor' ? 'Dr. Sarah Jenkins' : 'John Doe'}
+                value={name}
+                onChange={e => setName(e.target.value)}
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">{t.auth.email}</label>
+              <input
+                type="email"
+                required
+                className="form-input"
+                placeholder="name@hospital.org"
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">{t.auth.password}</label>
+              <input
+                type="password"
+                required
+                className="form-input"
+                placeholder="‚Ä¢‚Ä¢‚Ä¢‚Ä¢‚Ä¢‚Ä¢‚Ä¢‚Ä¢"
                 value={password}
                 onChange={e => setPassword(e.target.value)}
               />
             </div>
 
             <div className="form-group">
-              <label className="form-label">Confirm Password</label>
+              <label className="form-label">{t.auth.confirmPassword}</label>
               <input
                 type="password"
                 required
                 className="form-input"
-                placeholder="ïïïïïïïï"
+                placeholder="‚Ä¢‚Ä¢‚Ä¢‚Ä¢‚Ä¢‚Ä¢‚Ä¢‚Ä¢"
                 value={confirmPassword}
                 onChange={e => setConfirmPassword(e.target.value)}
               />
@@ -355,17 +355,16 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
               className="btn-primary"
               style={{ width: '100%', marginTop: 8, padding: '12px 0' }}
             >
-              {loading ? 'Creating Account...' : 'Register Account'}
+              {loading ? t.auth.authenticating : t.auth.createAccount}
             </button>
 
-            <div style={{ textAlign: 'center', marginTop: 24, fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-              Already registered?{' '}
+            <div style={{ textAlign: 'center', marginTop: 20, fontSize: '0.875rem', color: 'var(--text-muted)' }}>
               <button
                 type="button"
                 onClick={() => { setError(null); setSuccessMsg(null); setMode('login'); }}
                 style={{ background: 'none', border: 'none', color: 'var(--primary-blue)', fontWeight: 600, cursor: 'pointer' }}
               >
-                Sign In
+                {t.auth.backToLogin}
               </button>
             </div>
           </form>
@@ -376,20 +375,17 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
           <form onSubmit={handleForgotSubmit}>
             <div style={{ marginBottom: 20 }}>
               <h3 style={{ fontSize: '1.2rem', fontWeight: 600, color: 'var(--text-dark)', marginBottom: 4 }}>
-                Reset Password
+                {t.auth.forgotPassword}
               </h3>
-              <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-                Enter your registered email to receive password reset instructions.
-              </p>
             </div>
 
             <div className="form-group">
-              <label className="form-label">Email Address</label>
+              <label className="form-label">{t.auth.email}</label>
               <input
                 type="email"
                 required
                 className="form-input"
-                placeholder="doctor@hospital.org"
+                placeholder="name@hospital.org"
                 value={email}
                 onChange={e => setEmail(e.target.value)}
               />
@@ -401,16 +397,16 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
               className="btn-primary"
               style={{ width: '100%', marginTop: 8, padding: '12px 0' }}
             >
-              {loading ? 'Sending Request...' : 'Send Reset Instructions'}
+              {loading ? '...' : t.auth.forgotPassword}
             </button>
 
-            <div style={{ textAlign: 'center', marginTop: 24, fontSize: '0.875rem' }}>
+            <div style={{ textAlign: 'center', marginTop: 20, fontSize: '0.875rem' }}>
               <button
                 type="button"
                 onClick={() => { setError(null); setSuccessMsg(null); setMode('login'); }}
                 style={{ background: 'none', border: 'none', color: 'var(--primary-blue)', fontWeight: 500, cursor: 'pointer' }}
               >
-                ? Back to Login
+                ‚Üê {t.auth.backToLogin}
               </button>
             </div>
           </form>

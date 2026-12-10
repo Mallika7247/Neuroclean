@@ -82,13 +82,31 @@ import com.google.firebase.auth.FirebaseAuth
 import android.widget.Toast
 
 
+import android.Manifest
 import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.core.content.ContextCompat
+import com.example.neuroclean.i18n.AppLanguage
+import com.example.neuroclean.i18n.AppThemeMode
+import com.example.neuroclean.i18n.LocalAppStrings
+import com.example.neuroclean.i18n.stringsForLanguage
+import com.example.neuroclean.utils.NotificationEngine
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { NeuroCleanApp() }
+        NotificationEngine.ensureChannels(this)
+        val initialTarget = intent?.getStringExtra("extra_target_screen")
+        setContent { NeuroCleanApp(initialNotificationTarget = initialTarget) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 }
 
@@ -130,7 +148,7 @@ fun routeAfterLogin(uid: String, roleHint: String = "Patient", onTargetScreen: (
 }
 
 @Composable
-fun NeuroCleanApp() {
+fun NeuroCleanApp(initialNotificationTarget: String? = null) {
     val context = LocalContext.current
     val navStack = remember { mutableStateListOf("splash") }
     val currentScreen = navStack.lastOrNull() ?: "login"
@@ -141,6 +159,10 @@ fun NeuroCleanApp() {
     var denoisedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var psnrValue by remember { mutableStateOf<Double?>(null) }
     var ssimValue by remember { mutableStateOf<Double?>(null) }
+    var denoisingErrorValue by remember { mutableStateOf<String?>(null) }
+    var gradCamOverlayBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var gradCamHeatmapBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var analysisDurationMs by remember { mutableStateOf(142L) }
     var predictionValue by remember { mutableStateOf("Not analyzed") }
     var confidenceValue by remember { mutableFloatStateOf(0f) }
     var detectedBodyPartValue by remember { mutableStateOf("Unknown") }
@@ -150,16 +172,67 @@ fun NeuroCleanApp() {
     var currentRole by remember { mutableStateOf("Patient") }
     var showExitDialog by remember { mutableStateOf(false) }
 
-    val prefs = remember { context.getSharedPreferences("neuroclean_prefs", Context.MODE_PRIVATE) }
-    var isDarkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", false)) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
 
-    fun toggleTheme(enabled: Boolean) {
-        isDarkTheme = enabled
-        prefs.edit().putBoolean("dark_theme", enabled).apply()
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    val prefs = remember { context.getSharedPreferences(NotificationEngine.PREFS_NAME, Context.MODE_PRIVATE) }
+    var themeMode by remember {
+        mutableStateOf(
+            AppThemeMode.fromCode(
+                prefs.getString("theme_mode", if (prefs.getBoolean("dark_theme", false)) "dark" else "light")
+            )
+        )
+    }
+    var appLanguage by remember {
+        mutableStateOf(AppLanguage.fromCode(prefs.getString("app_language", "en")))
+    }
+
+    val isDarkTheme = when (themeMode) {
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
+
+    fun updateThemeMode(mode: AppThemeMode) {
+        themeMode = mode
+        prefs.edit()
+            .putString("theme_mode", mode.code)
+            .putBoolean("dark_theme", mode == AppThemeMode.DARK)
+            .apply()
         val user = FirebaseAuth.getInstance().currentUser
         if (user != null) {
             FirebaseFirestore.getInstance().collection("users").document(user.uid)
-                .set(mapOf("isDarkTheme" to enabled), com.google.firebase.firestore.SetOptions.merge())
+                .set(
+                    mapOf("themeMode" to mode.code, "isDarkTheme" to (mode == AppThemeMode.DARK)),
+                    com.google.firebase.firestore.SetOptions.merge()
+                )
+        }
+    }
+
+    fun toggleTheme(enabled: Boolean) {
+        updateThemeMode(if (enabled) AppThemeMode.DARK else AppThemeMode.LIGHT)
+    }
+
+    fun updateLanguage(lang: AppLanguage) {
+        appLanguage = lang
+        prefs.edit().putString("app_language", lang.code).apply()
+        val user = FirebaseAuth.getInstance().currentUser
+        if (user != null) {
+            FirebaseFirestore.getInstance().collection("users").document(user.uid)
+                .set(mapOf("language" to lang.code), com.google.firebase.firestore.SetOptions.merge())
         }
     }
 
@@ -168,10 +241,22 @@ fun NeuroCleanApp() {
         if (uid != null) {
             FirebaseFirestore.getInstance().collection("users").document(uid).get()
                 .addOnSuccessListener { doc ->
-                    if (doc != null && doc.contains("isDarkTheme")) {
-                        val serverTheme = doc.getBoolean("isDarkTheme") ?: false
-                        isDarkTheme = serverTheme
-                        prefs.edit().putBoolean("dark_theme", serverTheme).apply()
+                    if (doc != null) {
+                        if (doc.contains("themeMode")) {
+                            val loadedMode = AppThemeMode.fromCode(doc.getString("themeMode"))
+                            themeMode = loadedMode
+                            prefs.edit().putString("theme_mode", loadedMode.code).apply()
+                        } else if (doc.contains("isDarkTheme")) {
+                            val serverTheme = doc.getBoolean("isDarkTheme") ?: false
+                            val loadedMode = if (serverTheme) AppThemeMode.DARK else AppThemeMode.LIGHT
+                            themeMode = loadedMode
+                            prefs.edit().putString("theme_mode", loadedMode.code).putBoolean("dark_theme", serverTheme).apply()
+                        }
+                        if (doc.contains("language")) {
+                            val loadedLang = AppLanguage.fromCode(doc.getString("language"))
+                            appLanguage = loadedLang
+                            prefs.edit().putString("app_language", loadedLang.code).apply()
+                        }
                     }
                 }
         }
@@ -202,7 +287,12 @@ fun NeuroCleanApp() {
             try {
                 val currentUser = FirebaseAuth.getInstance().currentUser
                 if (currentUser != null) {
-                    routeAfterLogin(currentUser.uid, roleHint = currentRole) { target -> resetToDashboard(target) }
+                    routeAfterLogin(currentUser.uid, roleHint = currentRole) { target ->
+                        resetToDashboard(target)
+                        if (!initialNotificationTarget.isNullOrBlank()) {
+                            navigate(initialNotificationTarget)
+                        }
+                    }
                 } else {
                     navStack.clear()
                     navStack.add("welcome")
@@ -233,6 +323,7 @@ fun NeuroCleanApp() {
     val showBottomBar = currentScreen in setOf("doctorDashboard", "patientDashboard", "upload", "history", "settings", "notifications", "profile", "dashboard")
 
     NeuroCleanTheme(darkTheme = isDarkTheme) {
+        CompositionLocalProvider(LocalAppStrings provides stringsForLanguage(appLanguage)) {
         val appColors = LocalAppColors.current
         Box(modifier = Modifier.fillMaxSize().background(appColors.background)) {
         when (currentScreen) {
@@ -379,6 +470,10 @@ fun NeuroCleanApp() {
                     denoisedBitmap = null
                     psnrValue = null
                     ssimValue = null
+                    denoisingErrorValue = null
+                    gradCamOverlayBitmap = null
+                    gradCamHeatmapBitmap = null
+                    analysisDurationMs = 142L
                     predictionValue = ""
                     confidenceValue = 0.0f
                     detectedBodyPartValue = ""
@@ -409,6 +504,12 @@ fun NeuroCleanApp() {
                 selectedImageUri = selectedImageUri,
                 mriImageUrl = uploadedMriUrl,
                 storagePath = uploadedMriStoragePath,
+                onExtrasReady = { err, overlay, heatmap, durationMs ->
+                    denoisingErrorValue = err
+                    gradCamOverlayBitmap = overlay
+                    gradCamHeatmapBitmap = heatmap
+                    analysisDurationMs = durationMs
+                },
                 onFinished = { original, denoised, psnr, ssim, prediction, confidence, bodyPartName, bodyPartConf ->
                     originalBitmap = original
                     denoisedBitmap = denoised
@@ -435,7 +536,11 @@ fun NeuroCleanApp() {
                 confidence = confidenceValue,
                 bodyPart = detectedBodyPartValue,
                 bodyPartConfidence = detectedBodyPartConfidenceValue,
+                predictionTimeMs = analysisDurationMs,
                 mriImageUrl = uploadedMriUrl,
+                denoisingError = denoisingErrorValue,
+                gradCamOverlayBitmap = gradCamOverlayBitmap,
+                gradCamHeatmapBitmap = gradCamHeatmapBitmap,
                 onBackHome = { resetToDashboard(if (currentRole == "Doctor") "doctorDashboard" else "patientDashboard") },
                 onUploadAgain = {
                     selectedImageUri = null
@@ -445,6 +550,9 @@ fun NeuroCleanApp() {
                     denoisedBitmap = null
                     psnrValue = null
                     ssimValue = null
+                    denoisingErrorValue = null
+                    gradCamOverlayBitmap = null
+                    gradCamHeatmapBitmap = null
                     predictionValue = ""
                     confidenceValue = 0.0f
                     detectedBodyPartValue = ""
@@ -529,6 +637,11 @@ fun NeuroCleanApp() {
             "settings" -> SettingsScreen(
                 isDarkTheme = isDarkTheme,
                 onToggleTheme = { toggleTheme(it) },
+                themeMode = themeMode,
+                onThemeModeChange = { updateThemeMode(it) },
+                currentLanguage = appLanguage,
+                onLanguageChange = { updateLanguage(it) },
+                onOpenHelp = { navigate("help") },
                 onBack = { popBackStack() },
                 onLogout = {
                     FirebaseAuth.getInstance().signOut()
@@ -595,7 +708,7 @@ fun NeuroCleanApp() {
                     text = "Exit NeuroClean?",
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
-                    color = Color(0xFF0F172A),
+                    color = appColors.textPrimary,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
             },
@@ -603,7 +716,7 @@ fun NeuroCleanApp() {
                 Text(
                     text = "Are you sure you want to exit the application?",
                     fontSize = 14.sp,
-                    color = Color(0xFF475569),
+                    color = appColors.textSecondary,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
             },
@@ -631,6 +744,7 @@ fun NeuroCleanApp() {
             containerColor = appColors.surface
         )
     }
+    } // End CompositionLocalProvider
     } // End NeuroCleanTheme
 }
 
@@ -1026,14 +1140,15 @@ fun PlayStoreBottomNavigationBar(
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalAppStrings.current
     val homeRoute = if (currentRole == "Doctor") "doctorDashboard" else "patientDashboard"
     val items = listOf(
-        PlayStoreNavItem("Home", homeRoute, Icons.Default.Home),
-        PlayStoreNavItem("Insert MRI", "upload", Icons.Default.AddPhotoAlternate),
-        PlayStoreNavItem("History", "history", Icons.Default.History),
-        PlayStoreNavItem("Notifications", "notifications", Icons.Default.Notifications),
-        PlayStoreNavItem("Profile", "profile", Icons.Default.Person),
-        PlayStoreNavItem("Settings", "settings", Icons.Default.Settings)
+        PlayStoreNavItem(strings.navHome, homeRoute, Icons.Default.Home),
+        PlayStoreNavItem(strings.navUpload, "upload", Icons.Default.AddPhotoAlternate),
+        PlayStoreNavItem(strings.navHistory, "history", Icons.Default.History),
+        PlayStoreNavItem(strings.navNotifications, "notifications", Icons.Default.Notifications),
+        PlayStoreNavItem(strings.navProfile, "profile", Icons.Default.Person),
+        PlayStoreNavItem(strings.navSettings, "settings", Icons.Default.Settings)
     )
 
     val appColors = LocalAppColors.current

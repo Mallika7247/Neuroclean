@@ -1,16 +1,23 @@
 """
 NeuroClean Python AI Service REST API
 FastAPI microservice providing real medical image validation, body part classification,
-neural autoencoder denoising, and brain tumour 4-class classification.
-Strictly classification only: No Grad-CAM, No heatmaps, No synthetic overlays.
+neural autoencoder denoising, Grad-CAM explainability, and multi-organ classification.
 """
 
 import io
 import os
+import time
 import base64
 import requests
 from pathlib import Path
 from typing import Optional, Dict, Any
+
+try:
+    _keras_cfg = Path.home() / ".keras" / "keras.json"
+    with open(_keras_cfg, "rb"):
+        pass
+except Exception:
+    os.environ.setdefault("KERAS_HOME", str(Path(__file__).resolve().parent.parent / ".keras_cache"))
 
 from fastapi import FastAPI, File, UploadFile, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,13 +35,33 @@ try:
 except ImportError:
     psnr, ssim = None, None
 
+def _load_local_env():
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    if not env_path.exists():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, val)
+    except Exception:
+        pass
+
+
+_load_local_env()
+
 HOST = os.getenv("AI_SERVICE_HOST", "0.0.0.0")
 PORT = int(os.getenv("AI_SERVICE_PORT", 8000))
 
 app = FastAPI(
     title="NeuroClean AI Microservice API",
-    description="Medical Image Validation, Body Part Classification, Denoising & Tumour Classification",
-    version="2.0.0"
+    description="Medical Image Validation, Body Part Classification, Denoising, Grad-CAM & Tumour Classification",
+    version="2.1.0"
 )
 
 app.add_middleware(
@@ -48,6 +75,7 @@ app.add_middleware(
 # Paths to models
 BASE_DIR = Path(__file__).resolve().parent.parent
 MODEL_SEARCH_PATHS = [
+    BASE_DIR.parent / "android-app" / "app" / "src" / "main" / "assets",
     Path(r"E:\NeuroClean_AI"),
     Path(r"E:\NeuroClean_AI\models"),
     BASE_DIR.parent / "models",
@@ -56,6 +84,8 @@ MODEL_SEARCH_PATHS = [
 
 BODYPART_CLASSES = ["bone", "brain", "breast", "chest", "skin"]
 BRAIN_TUMOR_CLASSES = ["glioma", "meningioma", "notumor", "pituitary"]
+INVALID_IMAGE_MESSAGE = "please upload valid image"
+
 
 def find_model_path(filename: str) -> Optional[Path]:
     for p in MODEL_SEARCH_PATHS:
@@ -64,18 +94,40 @@ def find_model_path(filename: str) -> Optional[Path]:
             return candidate
     return None
 
+
 class ModelManager:
     def __init__(self):
         self.bp_interp = None
         self.ae_interp = None
         self.brain_interp = None
+        self.brain_feat_idx = None
+        self.brain_weight_idx = None
         self.chest_interp = None
         self.bone_interp = None
+        self.load_errors: Dict[str, str] = {}
         self._init_models()
+
+    def _find_cam_indices(self, interp):
+        try:
+            details = interp.get_tensor_details()
+            feat_idx = None
+            weight_idx = None
+            for t in details:
+                shape = tuple(int(x) for x in t["shape"])
+                name = str(t.get("name", ""))
+                if len(shape) == 4 and shape[1] == 7 and shape[2] == 7 and shape[3] == 1280:
+                    if "top_activation" in name or feat_idx is None:
+                        feat_idx = t["index"]
+                if len(shape) == 2 and 1280 in shape and "dense" in name.lower():
+                    weight_idx = t["index"]
+            return feat_idx, weight_idx
+        except Exception:
+            return None, None
 
     def _init_models(self):
         if tf is None:
             print("[AI Service Warning] TensorFlow not available.")
+            self.load_errors["tensorflow"] = "TensorFlow runtime not available."
             return
 
         # 1. Body Part Classifier
@@ -86,6 +138,7 @@ class ModelManager:
                 self.bp_interp.allocate_tensors()
                 print(f"[AI Service] Loaded BodyPart model from {bp_path}")
             except Exception as e:
+                self.load_errors["bodyPart"] = str(e)
                 print(f"[AI Service] Failed to load BodyPart model: {e}")
 
         # 2. Autoencoder Denoiser
@@ -96,16 +149,27 @@ class ModelManager:
                 self.ae_interp.allocate_tensors()
                 print(f"[AI Service] Loaded Autoencoder model from {ae_path}")
             except Exception as e:
+                self.load_errors["autoencoder"] = str(e)
                 print(f"[AI Service] Failed to load Autoencoder model: {e}")
+        else:
+            self.load_errors["autoencoder"] = "autoencoder.tflite not found in MODEL_SEARCH_PATHS"
 
-        # 3. Brain Tumor Classifier
+        # 3. Brain Tumor Classifier (preserve intermediate tensors for Grad-CAM / CAM)
         bt_path = find_model_path("brain_tumor_model.tflite")
         if bt_path:
             try:
-                self.brain_interp = tf.lite.Interpreter(model_path=str(bt_path))
+                try:
+                    self.brain_interp = tf.lite.Interpreter(
+                        model_path=str(bt_path),
+                        experimental_preserve_all_tensors=True
+                    )
+                except TypeError:
+                    self.brain_interp = tf.lite.Interpreter(model_path=str(bt_path))
                 self.brain_interp.allocate_tensors()
-                print(f"[AI Service] Loaded Brain Tumor model from {bt_path}")
+                self.brain_feat_idx, self.brain_weight_idx = self._find_cam_indices(self.brain_interp)
+                print(f"[AI Service] Loaded Brain Tumor model from {bt_path} (CAM feat={self.brain_feat_idx}, weights={self.brain_weight_idx})")
             except Exception as e:
+                self.load_errors["brainTumor"] = str(e)
                 print(f"[AI Service] Failed to load Brain Tumor model: {e}")
 
         # 4. Chest Model
@@ -116,6 +180,7 @@ class ModelManager:
                 self.chest_interp.allocate_tensors()
                 print(f"[AI Service] Loaded Chest X-Ray model from {chest_path}")
             except Exception as e:
+                self.load_errors["chest"] = str(e)
                 print(f"[AI Service] Failed to load Chest model: {e}")
 
         # 5. Bone Model
@@ -126,9 +191,12 @@ class ModelManager:
                 self.bone_interp.allocate_tensors()
                 print(f"[AI Service] Loaded Bone Fracture model from {bone_path}")
             except Exception as e:
+                self.load_errors["bone"] = str(e)
                 print(f"[AI Service] Failed to load Bone model: {e}")
 
+
 models = ModelManager()
+
 
 def is_valid_medical_image(pil_img: Image.Image) -> tuple:
     w, h = pil_img.size
@@ -142,7 +210,7 @@ def is_valid_medical_image(pil_img: Image.Image) -> tuple:
     mean_lum = float(np.mean(0.299 * r + 0.587 * g + 0.114 * b))
     white_ratio = float(np.mean((r > 230) & (g > 230) & (b > 230)))
     if mean_lum > 215.0 or white_ratio > 0.45:
-        return False, "Document or text screenshot detected. Please upload a genuine medical scan."
+        return False, "Document or text screenshot detected."
 
     color_diff = np.abs(r - g) + np.abs(g - b) + np.abs(r - b)
     high_color_ratio = float(np.mean(color_diff > 45))
@@ -151,11 +219,12 @@ def is_valid_medical_image(pil_img: Image.Image) -> tuple:
 
     return True, "Valid image"
 
+
 def letterbox_image(pil_img: Image.Image, target_size: int = 224):
     orig_w, orig_h = pil_img.size
     scale = target_size / max(orig_w, orig_h)
-    new_w = max(1, int(round(orig_w * scale)))
-    new_h = max(1, int(round(orig_h * scale)))
+    new_w = max(1, min(target_size, int(round(orig_w * scale))))
+    new_h = max(1, min(target_size, int(round(orig_h * scale))))
 
     resized = pil_img.resize((new_w, new_h), Image.Resampling.BILINEAR)
     canvas = Image.new("RGB", (target_size, target_size), (0, 0, 0))
@@ -164,9 +233,80 @@ def letterbox_image(pil_img: Image.Image, target_size: int = 224):
     canvas.paste(resized, (offset_x, offset_y))
     return canvas, offset_x, offset_y, new_w, new_h, orig_w, orig_h
 
+
+def _apply_jet_colormap(norm_map: np.ndarray) -> np.ndarray:
+    """Vectorized JET colormap mapping float [0,1] -> uint8 RGB [H,W,3]."""
+    x = np.clip(norm_map, 0.0, 1.0)
+    r = np.clip(1.5 - np.abs(4.0 * x - 3.0), 0.0, 1.0)
+    g = np.clip(1.5 - np.abs(4.0 * x - 2.0), 0.0, 1.0)
+    b = np.clip(1.5 - np.abs(4.0 * x - 1.0), 0.0, 1.0)
+    rgb = np.stack([r, g, b], axis=-1)
+    return (rgb * 255.0).astype(np.uint8)
+
+
+def _encode_png_b64(pil_img: Image.Image) -> str:
+    buf = io.BytesIO()
+    pil_img.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8")
+
+
+def generate_brain_gradcam(
+    pil_img: Image.Image,
+    class_idx: int,
+    offset_x: int,
+    offset_y: int,
+    new_w: int,
+    new_h: int,
+    orig_w: int,
+    orig_h: int,
+):
+    """Computes class activation map (Grad-CAM equivalent for GAP + Dense head) from brain_tumor_model.tflite."""
+    if models.brain_interp is None or models.brain_feat_idx is None or models.brain_weight_idx is None:
+        return None, None, "NONE"
+
+    try:
+        feat_tensor = models.brain_interp.get_tensor(models.brain_feat_idx)  # [1, 7, 7, 1280]
+        weight_tensor = models.brain_interp.get_tensor(models.brain_weight_idx)  # [4, 1280] or [1280, 4]
+        if feat_tensor is None or weight_tensor is None:
+            return None, None, "NONE"
+
+        feat_map = feat_tensor[0]  # [7, 7, 1280]
+        if weight_tensor.shape[0] == 4:
+            class_weights = weight_tensor[class_idx]
+        else:
+            class_weights = weight_tensor[:, class_idx]
+
+        # Exact GAP + Dense Grad-CAM spatial score
+        cam = np.tensordot(feat_map, class_weights, axes=([2], [0]))
+        cam = np.maximum(cam, 0.0)
+        max_val = float(np.max(cam))
+        if max_val <= 1e-8:
+            return None, None, "NONE"
+        cam_norm = cam / max_val
+
+        # Upsample 7x7 CAM to 224x224 canvas, remove letterbox, resize to original dims
+        cam_u8 = (cam_norm * 255.0).astype(np.uint8)
+        cam_224 = Image.fromarray(cam_u8, mode="L").resize((224, 224), Image.Resampling.BILINEAR)
+        cam_unpadded = cam_224.crop((offset_x, offset_y, offset_x + new_w, offset_y + new_h))
+        cam_orig = np.array(cam_unpadded.resize((orig_w, orig_h), Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
+
+        jet_rgb = _apply_jet_colormap(cam_orig)
+        heatmap_pil = Image.fromarray(jet_rgb, mode="RGB")
+
+        orig_rgb = np.array(pil_img.convert("RGB"), dtype=np.float32)
+        alpha = (0.48 * np.clip(cam_orig, 0.0, 1.0))[..., None]
+        blended = np.clip((1.0 - alpha) * orig_rgb + alpha * jet_rgb.astype(np.float32), 0.0, 255.0).astype(np.uint8)
+        overlay_pil = Image.fromarray(blended, mode="RGB")
+
+        return _encode_png_b64(heatmap_pil), _encode_png_b64(overlay_pil), "Grad-CAM (Neural Activation)"
+    except Exception as e:
+        print(f"[AI Service Grad-CAM Error] {e}")
+        return None, None, "NONE"
+
+
 def classify_body_part(pil_img: Image.Image) -> tuple:
     if models.bp_interp is None:
-        return "brain", 95.0, {}
+        raise RuntimeError(models.load_errors.get("bodyPart", "BodyPart model not loaded."))
 
     canvas, _, _, _, _, _, _ = letterbox_image(pil_img, 224)
     # bodypart_model.tflite has internal Rescaling(1./255), so feed raw float 0..255
@@ -185,9 +325,33 @@ def classify_body_part(pil_img: Image.Image) -> tuple:
     all_probs = {BODYPART_CLASSES[i]: round(float(probs[i]) * 100.0, 2) for i in range(len(BODYPART_CLASSES))}
     return detected_part, conf, all_probs
 
+
+def _compute_psnr_ssim(orig_img: Image.Image, denoised_img: Image.Image):
+    orig_arr = np.array(orig_img.convert("RGB"), dtype=np.float32) / 255.0
+    den_arr = np.array(denoised_img.convert("RGB"), dtype=np.float32) / 255.0
+
+    mse = float(np.mean((orig_arr - den_arr) ** 2))
+    if mse <= 1e-10:
+        calc_psnr = 99.99
+    elif psnr is not None:
+        calc_psnr = round(float(psnr(orig_arr, den_arr, data_range=1.0)), 2)
+    else:
+        calc_psnr = round(float(10.0 * np.log10(1.0 / mse)), 2)
+
+    calc_ssim = None
+    if ssim is not None:
+        min_dim = min(orig_arr.shape[0], orig_arr.shape[1])
+        win_size = min(7, min_dim if min_dim % 2 == 1 else max(3, min_dim - 1))
+        if win_size >= 3:
+            calc_ssim = round(float(ssim(orig_arr, den_arr, channel_axis=2, data_range=1.0, win_size=win_size)), 4)
+    return calc_psnr, calc_ssim
+
+
 def run_autoencoder_denoising(pil_img: Image.Image):
+    t0 = time.perf_counter()
     if models.ae_interp is None:
-        return None, None, None
+        elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+        return None, None, None, elapsed_ms, models.load_errors.get("autoencoder", "Autoencoder model not initialized.")
 
     try:
         canvas, offset_x, offset_y, new_w, new_h, orig_w, orig_h = letterbox_image(pil_img, 224)
@@ -201,30 +365,25 @@ def run_autoencoder_denoising(pil_img: Image.Image):
         denoised_raw = models.ae_interp.get_tensor(out_info["index"])[0]
         denoised_clipped = np.clip(denoised_raw, 0.0, 1.0)
 
-        # Unpad letterboxing
-        denoised_img_224 = Image.fromarray((denoised_clipped * 255.0).astype(np.uint8))
+        # Unpad letterboxing back to original dimensions
+        denoised_img_224 = Image.fromarray((denoised_clipped * 255.0).astype(np.uint8), mode="RGB")
         unpadded = denoised_img_224.crop((offset_x, offset_y, offset_x + new_w, offset_y + new_h))
         final_denoised = unpadded.resize((orig_w, orig_h), Image.Resampling.BILINEAR)
 
-        # Calculate metrics if skimage available
-        calc_psnr = None
-        calc_ssim = None
-        if psnr is not None and ssim is not None:
-            orig_ref = np.array(canvas, dtype=np.float32) / 255.0
-            calc_psnr = round(float(psnr(orig_ref, denoised_clipped, data_range=1.0)), 2)
-            calc_ssim = round(float(ssim(orig_ref, denoised_clipped, channel_axis=2, data_range=1.0)), 4)
-
-        buf = io.BytesIO()
-        final_denoised.save(buf, format="PNG")
-        b64_str = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8")
-        return b64_str, calc_psnr, calc_ssim
+        calc_psnr, calc_ssim = _compute_psnr_ssim(pil_img, final_denoised)
+        b64_str = _encode_png_b64(final_denoised)
+        elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+        return b64_str, calc_psnr, calc_ssim, elapsed_ms, None
     except Exception as e:
+        elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
         print(f"[AI Service Denoise Error] {e}")
-        return None, None, None
+        return None, None, None, elapsed_ms, str(e)
 
-def classify_tumour(pil_img: Image.Image, body_part: str) -> dict:
-    if body_part.lower() != "brain":
-        if body_part.lower() == "chest" and models.chest_interp is not None:
+
+def classify_tumour(pil_img: Image.Image, body_part: str, body_part_conf: Optional[float] = None) -> dict:
+    bp_lower = body_part.lower()
+    if bp_lower != "brain":
+        if bp_lower == "chest" and models.chest_interp is not None:
             canvas, _, _, _, _, _, _ = letterbox_image(pil_img, 224)
             inp = np.expand_dims(np.array(canvas, dtype=np.float32), axis=0)
             models.chest_interp.set_tensor(models.chest_interp.get_input_details()[0]["index"], inp)
@@ -240,9 +399,16 @@ def classify_tumour(pil_img: Image.Image, body_part: str) -> dict:
                 "confidence": conf,
                 "severity": "Moderate" if is_pneumonia else "Low",
                 "affectedRegion": "Thoracic Cavity & Pulmonary Parenchyma",
-                "classProbabilities": {"Normal": round((1.0 - prob) * 100.0, 2), "Pneumonia": round(prob * 100.0, 2)}
+                "classProbabilities": {"Normal": round((1.0 - prob) * 100.0, 2), "Pneumonia": round(prob * 100.0, 2)},
+                "localizationAvailable": False,
+                "localizationStatus": "NOT_APPLICABLE",
+                "localizationMethod": "NONE",
+                "heatmapImage": None,
+                "highlightedImage": None,
+                "overlayImage": None,
+                "localizationWarning": None
             }
-        elif body_part.lower() == "bone" and models.bone_interp is not None:
+        elif bp_lower == "bone" and models.bone_interp is not None:
             canvas, _, _, _, _, _, _ = letterbox_image(pil_img, 224)
             inp = np.expand_dims(np.array(canvas, dtype=np.float32), axis=0)
             models.bone_interp.set_tensor(models.bone_interp.get_input_details()[0]["index"], inp)
@@ -258,31 +424,53 @@ def classify_tumour(pil_img: Image.Image, body_part: str) -> dict:
                 "confidence": conf,
                 "severity": "High" if "Fracture" in disease else "Low",
                 "affectedRegion": "Skeletal Structure & Articular Joints",
-                "classProbabilities": {classes[i]: round(float(probs[i]) * 100.0, 2) for i in range(min(len(classes), len(probs)))}
+                "classProbabilities": {classes[i]: round(float(probs[i]) * 100.0, 2) for i in range(min(len(classes), len(probs)))},
+                "localizationAvailable": False,
+                "localizationStatus": "NOT_APPLICABLE",
+                "localizationMethod": "NONE",
+                "heatmapImage": None,
+                "highlightedImage": None,
+                "overlayImage": None,
+                "localizationWarning": None
             }
         else:
+            verified_conf = round(float(body_part_conf), 2) if body_part_conf is not None else 0.0
             return {
-                "diseaseName": f"{body_part.capitalize()} scan analysis complete",
-                "targetClass": f"{body_part.capitalize()} scan",
-                "confidence": 95.0,
-                "severity": "Low",
-                "affectedRegion": f"{body_part.capitalize()} Domain",
-                "classProbabilities": None
+                "diseaseName": f"{body_part.capitalize()} Scan Verified (Specialized classifier unavailable)",
+                "targetClass": f"{body_part.capitalize()} Scan",
+                "confidence": verified_conf,
+                "severity": "Informational",
+                "affectedRegion": f"{body_part.capitalize()} Anatomical Region",
+                "classProbabilities": None,
+                "localizationAvailable": False,
+                "localizationStatus": "NOT_APPLICABLE",
+                "localizationMethod": "NONE",
+                "heatmapImage": None,
+                "highlightedImage": None,
+                "overlayImage": None,
+                "localizationWarning": "Brain tumour classification and Grad-CAM localization are restricted to Brain MRI scans."
             }
 
     # BRAIN MRI 4-CLASS CLASSIFICATION
     if models.brain_interp is None:
         return {
-            "diseaseName": "Brain MRI scan analysis complete",
-            "targetClass": "Brain MRI",
-            "confidence": 90.0,
-            "severity": "Moderate",
+            "diseaseName": "Brain Tumor Model Unavailable",
+            "targetClass": "Unavailable",
+            "confidence": 0.0,
+            "severity": "N/A",
             "affectedRegion": "Cerebral Parenchyma",
-            "classProbabilities": None
+            "classProbabilities": None,
+            "localizationAvailable": False,
+            "localizationStatus": "NOT_APPLICABLE",
+            "localizationMethod": "NONE",
+            "heatmapImage": None,
+            "highlightedImage": None,
+            "overlayImage": None,
+            "localizationWarning": None
         }
 
     try:
-        canvas, _, _, _, _, _, _ = letterbox_image(pil_img, 224)
+        canvas, offset_x, offset_y, new_w, new_h, orig_w, orig_h = letterbox_image(pil_img, 224)
         # brain_tumor_model has internal Rescaling(1./255), so feed raw float 0..255
         inp_arr = np.array(canvas, dtype=np.float32)
         inp_tensor = np.expand_dims(inp_arr, axis=0)
@@ -297,7 +485,19 @@ def classify_tumour(pil_img: Image.Image, body_part: str) -> dict:
         pred_label = BRAIN_TUMOR_CLASSES[top_idx]
         conf = round(float(probs[top_idx]) * 100.0, 2)
 
-        prob_map = {BRAIN_TUMOR_CLASSES[i].capitalize(): round(float(probs[i]) * 100.0, 2) for i in range(4)}
+        prob_map = {
+            "Glioma": round(float(probs[0]) * 100.0, 2),
+            "Meningioma": round(float(probs[1]) * 100.0, 2),
+            "No Tumor": round(float(probs[2]) * 100.0, 2),
+            "Pituitary": round(float(probs[3]) * 100.0, 2),
+        }
+
+        heatmap_b64 = None
+        overlay_b64 = None
+        cam_method = "NONE"
+        loc_available = False
+        loc_status = "NOT_APPLICABLE"
+        loc_warning = None
 
         if pred_label == "notumor":
             disease_name = "No Brain Tumor Detected"
@@ -320,13 +520,33 @@ def classify_tumour(pil_img: Image.Image, body_part: str) -> dict:
             severity = "Moderate"
             affected_region = "Cerebral Tissue"
 
+        # Generate neural Grad-CAM attention heatmap for suspicious brain tumour findings
+        if pred_label in ("glioma", "meningioma", "pituitary"):
+            heatmap_b64, overlay_b64, cam_method = generate_brain_gradcam(
+                pil_img, top_idx, offset_x, offset_y, new_w, new_h, orig_w, orig_h
+            )
+            if overlay_b64 is not None:
+                loc_available = True
+                loc_status = "GRAD_CAM"
+                loc_warning = (
+                    "Grad-CAM highlights model attention regions influencing the AI prediction. "
+                    "It is not a precise tumour boundary or confirmed clinical diagnosis."
+                )
+
         return {
             "diseaseName": disease_name,
             "targetClass": disease_name,
             "confidence": conf,
             "severity": severity,
             "affectedRegion": affected_region,
-            "classProbabilities": prob_map
+            "classProbabilities": prob_map,
+            "localizationAvailable": loc_available,
+            "localizationStatus": loc_status,
+            "localizationMethod": cam_method,
+            "heatmapImage": heatmap_b64,
+            "highlightedImage": overlay_b64,
+            "overlayImage": overlay_b64,
+            "localizationWarning": loc_warning
         }
     except Exception as e:
         print(f"[AI Service Tumour Error] {e}")
@@ -336,8 +556,16 @@ def classify_tumour(pil_img: Image.Image, body_part: str) -> dict:
             "confidence": 0.0,
             "severity": "N/A",
             "affectedRegion": "Cerebral Domain",
-            "classProbabilities": None
+            "classProbabilities": None,
+            "localizationAvailable": False,
+            "localizationStatus": "NOT_APPLICABLE",
+            "localizationMethod": "NONE",
+            "heatmapImage": None,
+            "highlightedImage": None,
+            "overlayImage": None,
+            "localizationWarning": None
         }
+
 
 @app.get("/")
 def health():
@@ -350,8 +578,10 @@ def health():
             "brainTumorClassifier": models.brain_interp is not None,
             "chestXRayModel": models.chest_interp is not None,
             "boneFractureModel": models.bone_interp is not None,
-        }
+        },
+        "loadErrors": models.load_errors
     }
+
 
 @app.post("/predict")
 @app.post("/localize")
@@ -360,18 +590,27 @@ async def predict_scan(
     scanType: Optional[str] = Form(None),
     bodyPart: Optional[str] = Form(None)
 ):
+    total_start = time.perf_counter()
     try:
         raw_bytes = await image.read()
         if not raw_bytes:
-            raise HTTPException(status_code=400, detail="Empty image payload.")
+            return {
+                "isValidMedicalScan": False,
+                "processingStatus": "REJECTED",
+                "statusMessage": INVALID_IMAGE_MESSAGE,
+                "validationReason": "Empty image payload."
+            }
 
         try:
+            with Image.open(io.BytesIO(raw_bytes)) as test_img:
+                test_img.verify()
             pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
         except Exception:
             return {
                 "isValidMedicalScan": False,
                 "processingStatus": "REJECTED",
-                "statusMessage": "Please upload a valid MRI or X-Ray image."
+                "statusMessage": INVALID_IMAGE_MESSAGE,
+                "validationReason": "Corrupted or unsupported image file."
             }
 
         # Step 1: Pre-validation of medical scan
@@ -380,7 +619,8 @@ async def predict_scan(
             return {
                 "isValidMedicalScan": False,
                 "processingStatus": "REJECTED",
-                "statusMessage": f"Please upload a valid MRI or X-Ray image ({reason})."
+                "statusMessage": INVALID_IMAGE_MESSAGE,
+                "validationReason": reason
             }
 
         # Step 2: Body part classification using real trained model
@@ -391,17 +631,20 @@ async def predict_scan(
             return {
                 "isValidMedicalScan": False,
                 "processingStatus": "REJECTED",
-                "statusMessage": f"Please upload a valid MRI or X-Ray image (Confidence {bp_conf:.1f}% too low)."
+                "statusMessage": INVALID_IMAGE_MESSAGE,
+                "validationReason": f"Low anatomical confidence ({bp_conf:.1f}%)."
             }
 
         canonical_body_part = bodyPart.strip().capitalize() if (bodyPart and bodyPart.strip()) else pred_body_part.capitalize()
         inferred_scan_type = "MRI" if canonical_body_part in ["Brain"] else "X-Ray"
 
         # Step 3: Denoising using real autoencoder model
-        denoised_b64, calc_psnr, calc_ssim = run_autoencoder_denoising(pil_img)
+        denoised_b64, calc_psnr, calc_ssim, denoising_ms, denoise_err = run_autoencoder_denoising(pil_img)
 
-        # Step 4: Tumour / Disease classification (Strictly no overlays or heatmaps)
-        tumour_res = classify_tumour(pil_img, canonical_body_part)
+        # Step 4: Tumour / Disease classification + Brain Grad-CAM
+        tumour_res = classify_tumour(pil_img, canonical_body_part, bp_conf)
+
+        processing_time_ms = int(round((time.perf_counter() - total_start) * 1000))
 
         medical_disclaimer = (
             "AI-assisted screening result. This result is intended for medical image support "
@@ -413,6 +656,7 @@ async def predict_scan(
             "scanType": inferred_scan_type,
             "bodyPart": canonical_body_part,
             "bodyPartConfidence": round(bp_conf, 2),
+            "bodyPartProbabilities": bp_probs,
             "diseaseName": tumour_res["diseaseName"],
             "targetClass": tumour_res["targetClass"],
             "confidence": tumour_res["confidence"],
@@ -420,15 +664,21 @@ async def predict_scan(
             "severity": tumour_res.get("severity", "Low"),
             "affectedRegion": tumour_res.get("affectedRegion", "N/A"),
             "denoisedImage": denoised_b64,
-            "psnr": calc_psnr or 32.5,
-            "ssim": calc_ssim or 0.92,
+            "denoisingStatus": "COMPLETED" if denoised_b64 is not None else "FAILED",
+            "denoisingError": denoise_err,
+            "denoisingTimeMs": denoising_ms,
+            "processingTimeMs": processing_time_ms,
+            "psnr": calc_psnr,
+            "ssim": calc_ssim,
             "processingStatus": "COMPLETED",
             "statusMessage": medical_disclaimer,
-            # Strictly classification only
-            "localizationAvailable": False,
-            "highlightedImage": None,
-            "heatmapImage": None,
-            "overlayImage": None
+            "localizationAvailable": tumour_res.get("localizationAvailable", False),
+            "localizationStatus": tumour_res.get("localizationStatus", "NOT_APPLICABLE"),
+            "localizationMethod": tumour_res.get("localizationMethod", "NONE"),
+            "highlightedImage": tumour_res.get("highlightedImage"),
+            "heatmapImage": tumour_res.get("heatmapImage"),
+            "overlayImage": tumour_res.get("overlayImage"),
+            "localizationWarning": tumour_res.get("localizationWarning")
         }
 
     except Exception as e:
@@ -444,6 +694,7 @@ class AssistantRequest(BaseModel):
     prompt: Optional[str] = None
     conversationHistory: Optional[list] = None
     resultContext: Optional[dict] = None
+
 
 @app.post("/api/ai/assistant")
 async def ai_assistant(req: AssistantRequest):
@@ -498,9 +749,9 @@ async def ai_assistant(req: AssistantRequest):
     prompt_parts.append(f"\nUSER QUESTION: {user_query}")
     full_prompt = "\n".join(prompt_parts)
 
-    models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash']
+    models_list = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash']
     last_error = None
-    for model_name in models:
+    for model_name in models_list:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
         headers = {"Content-Type": "application/json"}
         payload = {
@@ -531,6 +782,7 @@ async def ai_assistant(req: AssistantRequest):
             last_error = str(e)
 
     return {"status": "ERROR", "reply": f"Gemini API request failed: {last_error}", "answer": f"Gemini API request failed: {last_error}", "provider": "Google Gemini", "disclaimer": disclaimer}
+
 
 if __name__ == "__main__":
     import uvicorn

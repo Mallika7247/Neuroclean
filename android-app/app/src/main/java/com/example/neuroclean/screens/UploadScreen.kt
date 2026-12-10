@@ -54,6 +54,8 @@ fun UploadScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val appColors = com.example.neuroclean.ui.theme.LocalAppColors.current
+    val strings = com.example.neuroclean.i18n.LocalAppStrings.current
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var showErrorDialog by remember { mutableStateOf(false) }
     var isVerifying by remember { mutableStateOf(false) }
@@ -253,7 +255,7 @@ fun UploadScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.White)
+            .background(appColors.background)
             .padding(24.dp)
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -269,14 +271,14 @@ fun UploadScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
-                    tint = Color(0xFF1E293B)
+                    tint = appColors.textPrimary
                 )
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                text = "Back to Dashboard",
+                text = strings.backToDashboard,
                 fontSize = 15.sp,
-                color = Color(0xFF2563EB),
+                color = appColors.primary,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.clickable { onBack() }
             )
@@ -286,10 +288,10 @@ fun UploadScreen(
 
         // Title and Subtitle
         Text(
-            text = "Insert MRI Scan",
+            text = strings.insertMriScan,
             fontSize = 28.sp,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFF0F172A)
+            color = appColors.textPrimary
         )
 
         Spacer(Modifier.height(6.dp))
@@ -297,7 +299,7 @@ fun UploadScreen(
         Text(
             text = "Upload a Medical Scan for AI Analysis",
             fontSize = 15.sp,
-            color = Color(0xFF64748B),
+            color = appColors.textSecondary,
             textAlign = TextAlign.Center
         )
 

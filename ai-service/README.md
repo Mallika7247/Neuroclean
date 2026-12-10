@@ -37,7 +37,7 @@ pip install -r requirements.txt
 
 ### 3. Launch AI Service Server
 ```bash
-python app.py
+python server.py
 ```
 Or with Uvicorn directly:
 ```bash

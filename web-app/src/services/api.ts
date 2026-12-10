@@ -1,4 +1,4 @@
-import { ScanRecord, User, AssistantMessage } from '../types';
+import { ScanRecord, User, UserPreferences, NotificationItem } from '../types';
 
 const API_BASE = (import.meta as any).env?.VITE_API_URL || 'http://localhost:5000/api';
 
@@ -16,7 +16,7 @@ export function clearAuthToken(): void {
 
 function getAuthHeaders(): HeadersInit {
   const token = getAuthToken();
-  return token ? { 'Authorization': `Bearer ${token}` } : {};
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 export async function loginUser(email: string, password: string): Promise<{ token: string; user: User }> {
@@ -35,11 +35,16 @@ export async function loginUser(email: string, password: string): Promise<{ toke
   return data;
 }
 
-export async function registerUser(name: string, email: string, password: string): Promise<{ token: string; user: User }> {
+export async function registerUser(
+  name: string,
+  email: string,
+  password: string,
+  role: 'Doctor' | 'Patient' = 'Patient'
+): Promise<{ token: string; user: User }> {
   const res = await fetch(`${API_BASE}/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, email, password })
+    body: JSON.stringify({ name, email, password, role })
   });
 
   const data = await res.json();
@@ -86,6 +91,72 @@ export async function fetchCurrentUser(): Promise<User | null> {
   }
 }
 
+export async function updateUserProfile(
+  name: string,
+  phone: string,
+  specialization?: string
+): Promise<User> {
+  const res = await fetch(`${API_BASE}/auth/profile`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify({ name, phone, specialization })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to update profile.');
+  return data.user;
+}
+
+export async function changeUserPassword(currentPassword: string, newPassword: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/auth/change-password`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify({ currentPassword, newPassword })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to update password.');
+  return data.message;
+}
+
+export async function updateUserPreferences(prefs: Partial<UserPreferences>): Promise<UserPreferences> {
+  const res = await fetch(`${API_BASE}/auth/preferences`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify(prefs)
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to save preferences.');
+  return data.preferences;
+}
+
+export async function exportAccountData(): Promise<any> {
+  const res = await fetch(`${API_BASE}/auth/export`, {
+    headers: getAuthHeaders()
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to export data.');
+  return data;
+}
+
+export async function clearAllScans(): Promise<number> {
+  const res = await fetch(`${API_BASE}/auth/scans`, {
+    method: 'DELETE',
+    headers: getAuthHeaders()
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to clear scans.');
+  return data.deletedCount || 0;
+}
+
+export async function deleteAccountPermanently(): Promise<void> {
+  const res = await fetch(`${API_BASE}/auth/account`, {
+    method: 'DELETE',
+    headers: getAuthHeaders()
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to delete account.');
+  clearAuthToken();
+}
+
 export async function logoutUser(): Promise<void> {
   try {
     await fetch(`${API_BASE}/auth/logout`, {
@@ -94,6 +165,35 @@ export async function logoutUser(): Promise<void> {
     });
   } catch (e) {}
   clearAuthToken();
+}
+
+export async function fetchNotifications(): Promise<{ notifications: NotificationItem[]; unreadCount: number }> {
+  const res = await fetch(`${API_BASE}/notifications`, {
+    headers: getAuthHeaders()
+  });
+  if (!res.ok) return { notifications: [], unreadCount: 0 };
+  return await res.json();
+}
+
+export async function markNotificationRead(id: string): Promise<void> {
+  await fetch(`${API_BASE}/notifications/${id}/read`, {
+    method: 'PATCH',
+    headers: getAuthHeaders()
+  });
+}
+
+export async function markAllNotificationsRead(): Promise<void> {
+  await fetch(`${API_BASE}/notifications/read-all`, {
+    method: 'PATCH',
+    headers: getAuthHeaders()
+  });
+}
+
+export async function deleteNotification(id: string): Promise<void> {
+  await fetch(`${API_BASE}/notifications/${id}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders()
+  });
 }
 
 export async function fetchScanStats(): Promise<{ totalScans: number; mriScans: number; xrayScans: number }> {
@@ -146,14 +246,14 @@ export async function uploadScanFile(file: File, scanType: string, bodyPart: str
   const res = await fetch(`${API_BASE}/scans/upload`, {
     method: 'POST',
     headers: {
-      ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
     },
     body: formData
   });
 
   const data = await res.json();
   if (!res.ok) {
-    throw new Error(data.error || 'Please upload a valid MRI or X-Ray image.');
+    throw new Error(data.error || 'please upload valid image');
   }
 
   return normalizeScanRecord(data);
@@ -171,7 +271,7 @@ export async function deleteScanRecord(scanId: string): Promise<void> {
   }
 }
 
-export function getFileUrl(scanId: string, fileType: 'original' | 'denoised' | 'highlighted' | 'report'): string {
+export function getFileUrl(scanId: string, fileType: 'original' | 'denoised' | 'highlighted' | 'heatmap' | 'report'): string {
   const token = getAuthToken();
   return `${API_BASE}/scans/${scanId}/file/${fileType}?token=${token || ''}`;
 }
@@ -184,25 +284,35 @@ function normalizeScanRecord(raw: any): ScanRecord {
   return {
     id: raw.id,
     userId: raw.userId,
+    patientName: raw.patientName || null,
     scanType: scanType as any,
     bodyPart: bodyPart as any,
     detectedBodyPart: bodyPart,
+    bodyPartConfidence: raw.bodyPartConfidence ?? undefined,
     tumourStatus: raw.diseaseName || raw.tumourStatus || 'Analysis Complete',
     diseaseName: raw.diseaseName || raw.tumourStatus || 'Analysis Complete',
-    confidence: raw.confidence || raw.tumourConfidence || 0,
-    tumourConfidence: raw.tumourConfidence || raw.confidence || 0,
+    confidence: raw.confidence ?? raw.tumourConfidence ?? 0,
+    tumourConfidence: raw.tumourConfidence ?? raw.confidence ?? 0,
     classProbabilities: raw.classProbabilities || null,
     severity: raw.severity || 'Low',
     affectedRegion: raw.affectedRegion || 'N/A',
+    localizationAvailable: Boolean(raw.localizationAvailable),
     localizationStatus: raw.localizationStatus || 'NOT_APPLICABLE',
     localizationMethod: raw.localizationMethod || 'NONE',
-    psnr: raw.psnr || 34.2,
-    ssim: raw.ssim || 0.95,
+    localizationWarning: raw.localizationWarning || null,
+    psnr: raw.psnr !== undefined ? raw.psnr : null,
+    ssim: raw.ssim !== undefined ? raw.ssim : null,
+    denoisingStatus: raw.denoisingStatus || (raw.denoisedImageUrl ? 'COMPLETED' : 'FAILED'),
+    denoisingError: raw.denoisingError || null,
+    denoisingTimeMs: raw.denoisingTimeMs ?? null,
+    processingTimeMs: raw.processingTimeMs ?? null,
     date: raw.createdAt || new Date().toISOString(),
+    createdAt: raw.createdAt,
     originalImageUrl: `${API_BASE}/scans/${raw.id}/file/original?token=${token}`,
     denoisedImageUrl: raw.denoisedImageUrl ? `${API_BASE}/scans/${raw.id}/file/denoised?token=${token}` : null,
     hasTumourHighlight: Boolean(raw.highlightedImageUrl),
     highlightedImageUrl: raw.highlightedImageUrl ? `${API_BASE}/scans/${raw.id}/file/highlighted?token=${token}` : null,
+    heatmapImageUrl: raw.heatmapImageUrl ? `${API_BASE}/scans/${raw.id}/file/heatmap?token=${token}` : null,
     reportUrl: `${API_BASE}/scans/${raw.id}/file/report?token=${token}`,
     processingStatus: raw.processingStatus || 'COMPLETED',
     notes: raw.notes || ''

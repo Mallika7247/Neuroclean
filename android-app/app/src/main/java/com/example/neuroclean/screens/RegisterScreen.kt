@@ -219,6 +219,7 @@ fun RegisterScreen(role: String = "", onCreate: () -> Unit, onBack: () -> Unit) 
 fun RoleSelectionScreen(
     onRoleSelected: (String) -> Unit
 ) {
+    val appColors = LocalAppColors.current
     val context = LocalContext.current
     val auth = FirebaseAuth.getInstance()
     val firestore = FirebaseFirestore.getInstance()
@@ -234,7 +235,7 @@ fun RoleSelectionScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFF8FAFC))
+            .background(appColors.background)
             .padding(24.dp)
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -259,7 +260,7 @@ fun RoleSelectionScreen(
             text = "Who are you?",
             fontSize = 30.sp,
             fontWeight = FontWeight.Bold,
-            color = Color(0xFF0F172A)
+            color = appColors.textPrimary
         )
 
         Spacer(Modifier.height(6.dp))
@@ -267,7 +268,7 @@ fun RoleSelectionScreen(
         Text(
             text = "Select your medical account type to set up your profile",
             fontSize = 14.sp,
-            color = Color(0xFF64748B)
+            color = appColors.textSecondary
         )
 
         Spacer(Modifier.height(24.dp))
@@ -313,8 +314,8 @@ fun RoleSelectionScreen(
                     showConfirmDialog = true
                 },
             shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-            border = BorderStroke(1.5.dp, Color(0xFF2563EB)),
+            colors = CardDefaults.cardColors(containerColor = appColors.cardBackground),
+            border = BorderStroke(1.5.dp, appColors.primary),
             elevation = CardDefaults.cardElevation(4.dp)
         ) {
             Row(
@@ -326,16 +327,16 @@ fun RoleSelectionScreen(
                 Box(
                     modifier = Modifier
                         .size(56.dp)
-                        .background(Color(0xFFEFF6FF), CircleShape),
+                        .background(appColors.primaryLight, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.MedicalServices, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(28.dp))
+                    Icon(Icons.Default.MedicalServices, contentDescription = null, tint = appColors.primary, modifier = Modifier.size(28.dp))
                 }
                 Spacer(Modifier.width(16.dp))
                 Column {
-                    Text("Doctor", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+                    Text("Doctor", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
                     Spacer(Modifier.height(4.dp))
-                    Text("Analyze MRI scans, manage appointments & issue reviews", fontSize = 12.sp, color = Color(0xFF64748B))
+                    Text("Analyze MRI scans, manage appointments & issue reviews", fontSize = 12.sp, color = appColors.textSecondary)
                 }
             }
         }
@@ -352,7 +353,7 @@ fun RoleSelectionScreen(
                     showConfirmDialog = true
                 },
             shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
+            colors = CardDefaults.cardColors(containerColor = appColors.cardBackground),
             border = BorderStroke(1.5.dp, Color(0xFF0D9488)),
             elevation = CardDefaults.cardElevation(4.dp)
         ) {
@@ -372,9 +373,9 @@ fun RoleSelectionScreen(
                 }
                 Spacer(Modifier.width(16.dp))
                 Column {
-                    Text("Patient", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+                    Text("Patient", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
                     Spacer(Modifier.height(4.dp))
-                    Text("Upload MRI scans, book specialist consultations & track reports", fontSize = 12.sp, color = Color(0xFF64748B))
+                    Text("Upload MRI scans, book specialist consultations & track reports", fontSize = 12.sp, color = appColors.textSecondary)
                 }
             }
         }
@@ -474,11 +475,12 @@ fun DoctorRegistrationFormScreen(
     var clinicName by remember { mutableStateOf("") }
     var phoneNumber by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
+    val appColors = LocalAppColors.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFF8FAFC))
+            .background(appColors.background)
             .padding(24.dp)
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -494,22 +496,22 @@ fun DoctorRegistrationFormScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back to Role Selection",
-                    tint = Color(0xFF1E293B)
+                    tint = appColors.textPrimary
                 )
             }
             Spacer(Modifier.width(8.dp))
             Text(
                 text = "Change Role",
                 fontSize = 14.sp,
-                color = Color(0xFF2563EB),
+                color = appColors.primary,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.clickable { onBack() }
             )
         }
 
         Spacer(Modifier.height(12.dp))
-        Text("Doctor Verification Form", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
-        Text("Complete your credentials to access medical tools", fontSize = 13.sp, color = Color(0xFF64748B))
+        Text("Doctor Verification Form", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
+        Text("Complete your credentials to access medical tools", fontSize = 13.sp, color = appColors.textSecondary)
         Spacer(Modifier.height(22.dp))
 
         SimpleField(name, { name = it }, "Doctor Full Name")
@@ -622,11 +624,12 @@ fun PatientProfileFormScreen(
     var bloodGroup by remember { mutableStateOf("O+") }
     var emergencyContact by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
+    val appColors = LocalAppColors.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFF8FAFC))
+            .background(appColors.background)
             .padding(24.dp)
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -642,7 +645,7 @@ fun PatientProfileFormScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back to Role Selection",
-                    tint = Color(0xFF1E293B)
+                    tint = appColors.textPrimary
                 )
             }
             Spacer(Modifier.width(8.dp))
@@ -656,8 +659,8 @@ fun PatientProfileFormScreen(
         }
 
         Spacer(Modifier.height(12.dp))
-        Text("Patient Medical Profile", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
-        Text("Set up your health profile for medical records", fontSize = 13.sp, color = Color(0xFF64748B))
+        Text("Patient Medical Profile", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
+        Text("Set up your health profile for medical records", fontSize = 13.sp, color = appColors.textSecondary)
         Spacer(Modifier.height(22.dp))
 
         SimpleField(fullName, { fullName = it }, "Full Name")

@@ -127,9 +127,10 @@ fun PlayStoreEmptyState(
     buttonText: String? = null,
     onButtonClick: (() -> Unit)? = null
 ) {
+    val appColors = LocalAppColors.current
     GlassmorphicCard(
         modifier = Modifier.fillMaxWidth(),
-        containerColor = Color(0xFFF8FAFC)
+        containerColor = appColors.cardBackground
     ) {
         Column(
             modifier = Modifier
@@ -140,13 +141,13 @@ fun PlayStoreEmptyState(
             Box(
                 modifier = Modifier
                     .size(56.dp)
-                    .background(Color(0xFFEFF6FF), CircleShape),
+                    .background(appColors.primaryLight, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.FolderOpen,
                     contentDescription = null,
-                    tint = Color(0xFF2563EB),
+                    tint = appColors.primary,
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -155,14 +156,14 @@ fun PlayStoreEmptyState(
                 text = title,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF0F172A),
+                color = appColors.textPrimary,
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 text = subtitle,
                 fontSize = 13.sp,
-                color = Color(0xFF64748B),
+                color = appColors.textSecondary,
                 textAlign = TextAlign.Center
             )
             if (buttonText != null && onButtonClick != null) {
@@ -193,6 +194,7 @@ fun DoctorDashboardScreen(
     onAppointments: () -> Unit = {}
 ) {
     val appColors = LocalAppColors.current
+    val strings = com.example.neuroclean.i18n.LocalAppStrings.current
     val context = LocalContext.current
     var reports by remember { mutableStateOf<List<MedicalReportItem>>(emptyList()) }
     var doctorAppointments by remember { mutableStateOf<List<Appointment>>(emptyList()) }
@@ -245,14 +247,14 @@ fun DoctorDashboardScreen(
                         MedicalReportItem(
                             reportId = data["reportId"] as? String ?: doc.id,
                             patientName = data["patientName"] as? String ?: "Patient",
-                            patientId = data["patientId"] as? String ?: "P-${doc.id.takeLast(4)}",
-                            age = data["age"] as? String ?: "45",
-                            gender = data["gender"] as? String ?: "Male",
-                            dateTime = data["dateTime"] as? String ?: (data["uploadDateTime"]?.toString() ?: "July 29, 2026"),
-                            predictionResult = data["predictionResult"] as? String ?: "No Brain Tumor Detected.",
-                            tumorType = data["tumorType"] as? String ?: "No Tumor",
-                            confidenceScore = (data["confidenceScore"] as? Number)?.toDouble() ?: 95.0,
-                            severity = data["severity"] as? String ?: "Low",
+                            patientId = data["patientId"] as? String ?: doc.id.takeLast(8),
+                            age = data["age"] as? String ?: "Not specified",
+                            gender = data["gender"] as? String ?: "Not specified",
+                            dateTime = data["dateTime"] as? String ?: (data["uploadDateTime"]?.toString() ?: ""),
+                            predictionResult = data["predictionResult"] as? String ?: "Pending Review",
+                            tumorType = data["tumorType"] as? String ?: "Unspecified",
+                            confidenceScore = (data["confidenceScore"] as? Number)?.toDouble() ?: 0.0,
+                            severity = data["severity"] as? String ?: "Informational",
                             brainRegion = data["brainRegion"] as? String ?: "Healthy Brain Tissue",
                             modelVersion = data["modelVersion"] as? String ?: "v2.4-TFLite-MobileNet",
                             analysisDuration = data["analysisDuration"] as? String ?: "142 ms",
@@ -384,12 +386,12 @@ fun DoctorDashboardScreen(
                                 text = doctorName,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF0F172A)
+                                color = appColors.textPrimary
                             )
                             Text(
-                                text = "Doctor Clinical Dashboard",
+                                text = strings.doctorDashboardTitle,
                                 fontSize = 12.sp,
-                                color = Color(0xFF64748B)
+                                color = appColors.textSecondary
                             )
                         }
                     }
@@ -399,8 +401,9 @@ fun DoctorDashboardScreen(
                             BadgedBox(
                                 badge = {
                                     var unreadNotifCount by remember { mutableIntStateOf(0) }
-                                    DisposableEffect(Unit) {
+                                    DisposableEffect(uid) {
                                         val listener = FirebaseFirestore.getInstance().collection("notifications")
+                                            .whereEqualTo("userId", uid)
                                             .whereEqualTo("isRead", false)
                                             .addSnapshotListener { snapshot, _ ->
                                                 if (snapshot != null) {
@@ -416,14 +419,14 @@ fun DoctorDashboardScreen(
                                     }
                                 }
                             ) {
-                                Icon(Icons.Default.Notifications, contentDescription = "Notifications", tint = Color(0xFF475569))
+                                Icon(Icons.Default.Notifications, contentDescription = strings.navNotifications, tint = appColors.textSecondary)
                             }
                         }
                         IconButton(onClick = onProfile) {
-                            Icon(Icons.Default.AccountCircle, contentDescription = "Profile", tint = Color(0xFF475569))
+                            Icon(Icons.Default.AccountCircle, contentDescription = strings.navProfile, tint = appColors.textSecondary)
                         }
                         IconButton(onClick = onSettings) {
-                            Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color(0xFF475569))
+                            Icon(Icons.Default.Settings, contentDescription = strings.navSettings, tint = appColors.textSecondary)
                         }
                         IconButton(onClick = onLogout) {
                             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Logout", tint = Color(0xFFDC2626))
@@ -443,11 +446,11 @@ fun DoctorDashboardScreen(
                     onClick = onUpload,
                     modifier = Modifier.weight(1f).height(54.dp),
                     shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))
+                    colors = ButtonDefaults.buttonColors(containerColor = appColors.primary)
                 ) {
                     Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Insert MRI", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(strings.navUpload, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
 
                 Button(
@@ -458,7 +461,7 @@ fun DoctorDashboardScreen(
                 ) {
                     Icon(Icons.Default.Event, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Appointments ($pendingAppointmentRequests)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("${strings.myAppointmentsTitle} ($pendingAppointmentRequests)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -494,13 +497,13 @@ fun DoctorDashboardScreen(
                 ) {
                     Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("History", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(strings.navHistory, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 
             Spacer(Modifier.height(22.dp))
 
-            Text("Clinical Analytics Overview", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+            Text(strings.clinicalAnalytics, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
             Spacer(Modifier.height(12.dp))
 
             // Real-Time Doctor Metrics Grid
@@ -558,26 +561,30 @@ fun DoctorDashboardScreen(
             Spacer(Modifier.height(24.dp))
 
             // Patient Search & Filter
-            Text("Patient Search & Reports", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+            Text("Patient Search & Reports", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
             Spacer(Modifier.height(12.dp))
 
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search patient name or Report ID...", fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search", tint = Color(0xFF2563EB)) },
+                placeholder = { Text(strings.searchReportsHint, fontSize = 13.sp, color = appColors.textMuted) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search", tint = appColors.primary) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear")
+                            Icon(Icons.Default.Clear, contentDescription = "Clear", tint = appColors.textSecondary)
                         }
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color(0xFF2563EB),
-                    unfocusedBorderColor = Color(0xFFE2E8F0)
+                    focusedContainerColor = appColors.inputBackground,
+                    unfocusedContainerColor = appColors.inputBackground,
+                    focusedTextColor = appColors.textPrimary,
+                    unfocusedTextColor = appColors.textPrimary,
+                    focusedBorderColor = appColors.primary,
+                    unfocusedBorderColor = appColors.inputBorder
                 )
             )
 
@@ -663,6 +670,7 @@ fun PatientDashboardScreen(
     onAppointments: (() -> Unit)? = null
 ) {
     val appColors = LocalAppColors.current
+    val strings = com.example.neuroclean.i18n.LocalAppStrings.current
     val context = LocalContext.current
     val auth = FirebaseAuth.getInstance()
     val patientUid = auth.currentUser?.uid ?: ""
@@ -678,8 +686,15 @@ fun PatientDashboardScreen(
 
     // 1. Real-time patient's own MRI reports listener
     DisposableEffect(patientUid) {
+        if (patientUid.isBlank()) {
+            reports = emptyList()
+            isLoading = false
+            isRefreshing = false
+            return@DisposableEffect onDispose {}
+        }
         val firestore = FirebaseFirestore.getInstance()
         val listener = firestore.collection("mri_reports")
+            .whereEqualTo("userId", patientUid)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     isLoading = false
@@ -690,22 +705,18 @@ fun PatientDashboardScreen(
                     val list = snapshot.documents.mapNotNull { doc ->
                         val data = doc.data ?: return@mapNotNull null
                         val docPatientId = data["patientId"] as? String ?: ""
-                        // Filter strictly for logged-in patient uid
-                        if (patientUid.isNotBlank() && docPatientId.isNotBlank() && docPatientId != patientUid) {
-                            return@mapNotNull null
-                        }
                         val isRev = data["isReviewed"] as? Boolean ?: (data["reviewStatus"] == "Reviewed")
                         MedicalReportItem(
                             reportId = data["reportId"] as? String ?: doc.id,
                             patientName = data["patientName"] as? String ?: patientName,
                             patientId = docPatientId.ifBlank { patientUid },
-                            age = data["age"] as? String ?: "45",
-                            gender = data["gender"] as? String ?: "Male",
-                            dateTime = data["dateTime"] as? String ?: (data["uploadDateTime"]?.toString() ?: "July 29, 2026"),
-                            predictionResult = data["predictionResult"] as? String ?: "No Brain Tumor Detected.",
-                            tumorType = data["tumorType"] as? String ?: "No Tumor",
-                            confidenceScore = (data["confidenceScore"] as? Number)?.toDouble() ?: 95.0,
-                            severity = data["severity"] as? String ?: "Low",
+                            age = data["age"] as? String ?: "Not specified",
+                            gender = data["gender"] as? String ?: "Not specified",
+                            dateTime = data["dateTime"] as? String ?: (data["uploadDateTime"]?.toString() ?: ""),
+                            predictionResult = data["predictionResult"] as? String ?: "Pending Review",
+                            tumorType = data["tumorType"] as? String ?: "Unspecified",
+                            confidenceScore = (data["confidenceScore"] as? Number)?.toDouble() ?: 0.0,
+                            severity = data["severity"] as? String ?: "Informational",
                             brainRegion = data["brainRegion"] as? String ?: "Healthy Brain Tissue",
                             modelVersion = data["modelVersion"] as? String ?: "v2.4-TFLite-MobileNet",
                             analysisDuration = data["analysisDuration"] as? String ?: "142 ms",
@@ -810,12 +821,12 @@ fun PatientDashboardScreen(
                             text = "Hello, $patientName",
                             fontSize = 19.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A)
+                            color = appColors.textPrimary
                         )
                         Text(
-                            text = "Patient Personal Health Portal",
+                            text = strings.patientDashboardTitle,
                             fontSize = 12.sp,
-                            color = Color(0xFF64748B)
+                            color = appColors.textSecondary
                         )
                     }
                 }
@@ -843,14 +854,14 @@ fun PatientDashboardScreen(
                                 }
                             }
                         ) {
-                            Icon(Icons.Default.Notifications, contentDescription = "Notifications", tint = Color(0xFF475569))
+                            Icon(Icons.Default.Notifications, contentDescription = strings.navNotifications, tint = appColors.textSecondary)
                         }
                     }
                     IconButton(onClick = onProfile) {
-                        Icon(Icons.Default.AccountCircle, contentDescription = "Profile", tint = Color(0xFF475569))
+                        Icon(Icons.Default.AccountCircle, contentDescription = strings.navProfile, tint = appColors.textSecondary)
                     }
                     IconButton(onClick = onSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color(0xFF475569))
+                        Icon(Icons.Default.Settings, contentDescription = strings.navSettings, tint = appColors.textSecondary)
                     }
                     IconButton(onClick = onLogout) {
                         Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Logout", tint = Color(0xFFDC2626))
@@ -864,8 +875,8 @@ fun PatientDashboardScreen(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
-                color = Color(0xFFEFF6FF),
-                border = BorderStroke(1.dp, Color(0xFFBFDBFE))
+                color = appColors.primaryLight,
+                border = BorderStroke(1.dp, appColors.cardBorder)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -874,14 +885,14 @@ fun PatientDashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Event, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.Event, contentDescription = null, tint = appColors.primary, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Upcoming Appointment", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1E40AF))
+                            Text("Upcoming Appointment", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = appColors.primary)
                         }
                         val appt = upcomingAppointment
                         if (appt != null) {
                             Surface(
-                                color = Color(0xFF2563EB),
+                                color = appColors.primary,
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
@@ -899,14 +910,14 @@ fun PatientDashboardScreen(
 
                     val appt = upcomingAppointment
                     if (appt != null) {
-                        Text(appt.doctorName, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+                        Text(appt.doctorName, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
                         Text(
                             "${appt.appointmentDate} at ${appt.appointmentTime} • ${appt.consultationType}",
                             fontSize = 13.sp,
-                            color = Color(0xFF334155)
+                            color = appColors.textSecondary
                         )
                     } else {
-                        Text("No upcoming consultations scheduled.", fontSize = 13.sp, color = Color(0xFF475569))
+                        Text("No upcoming consultations scheduled.", fontSize = 13.sp, color = appColors.textSecondary)
                     }
 
                     Spacer(Modifier.height(12.dp))
@@ -926,7 +937,7 @@ fun PatientDashboardScreen(
             Spacer(Modifier.height(18.dp))
 
             // 2. Patient Statistics Grid (My Scans, My Reports, Pending Reports, Last Scan Date)
-            Text("My Health Overview", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+            Text(strings.myHealthOverview, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
             Spacer(Modifier.height(10.dp))
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -975,25 +986,25 @@ fun PatientDashboardScreen(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
-                color = Color.White,
-                border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                color = appColors.cardBackground,
+                border = BorderStroke(1.dp, appColors.cardBorder),
                 shadowElevation = 2.dp
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
-                            modifier = Modifier.size(42.dp).background(Color(0xFFEFF6FF), CircleShape),
+                            modifier = Modifier.size(42.dp).background(appColors.primaryLight, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.HealthAndSafety, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(24.dp))
+                            Icon(Icons.Default.HealthAndSafety, contentDescription = null, tint = appColors.primary, modifier = Modifier.size(24.dp))
                         }
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text("AI Health Summary", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+                            Text("AI Health Summary", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
                             Text(
                                 if (latestReport != null) "Latest Diagnosis: ${latestReport.predictionResult}" else "No scan uploaded yet.",
                                 fontSize = 12.sp,
-                                color = Color(0xFF64748B)
+                                color = appColors.textSecondary
                             )
                         }
                     }
@@ -1001,8 +1012,8 @@ fun PatientDashboardScreen(
                     if (latestReport != null) {
                         Spacer(Modifier.height(12.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Tumor Classification: ${latestReport.tumorType}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF334155))
-                            Text("Confidence: ${latestReport.confidenceScore}%", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2563EB))
+                            Text("Tumor Classification: ${latestReport.tumorType}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = appColors.textSecondary)
+                            Text("Confidence: ${latestReport.confidenceScore}%", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = appColors.primary)
                         }
                     }
 
@@ -1594,9 +1605,10 @@ fun DoctorStatCard(
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val appColors = LocalAppColors.current
     GlassmorphicCard(
         modifier = modifier.height(115.dp),
-        containerColor = Color(0xFFF8FAFC)
+        containerColor = appColors.cardBackground
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -1607,7 +1619,7 @@ fun DoctorStatCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(title, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF64748B))
+                Text(title, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = appColors.textSecondary)
                 Box(
                     modifier = Modifier
                         .size(30.dp)
@@ -1618,8 +1630,8 @@ fun DoctorStatCard(
                 }
             }
 
-            Text(value, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
-            Text(subtitle, fontSize = 11.sp, color = Color(0xFF94A3B8))
+            Text(value, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
+            Text(subtitle, fontSize = 11.sp, color = appColors.textMuted)
         }
     }
 }
@@ -1631,6 +1643,7 @@ fun DoctorReportCard(
     onDownloadPdf: () -> Unit = {},
     onViewHistory: () -> Unit = {}
 ) {
+    val appColors = LocalAppColors.current
     val severityColor = when (report.severity.lowercase()) {
         "high", "critical" -> Color(0xFFDC2626)
         "moderate" -> Color(0xFFEA580C)
@@ -1644,7 +1657,7 @@ fun DoctorReportCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onOpen() },
-        containerColor = Color(0xFFF8FAFC)
+        containerColor = appColors.cardBackground
     ) {
         Column {
             Row(
@@ -1656,7 +1669,7 @@ fun DoctorReportCard(
                     modifier = Modifier
                         .size(60.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFFE2E8F0)),
+                        .background(appColors.border),
                     contentAlignment = Alignment.Center
                 ) {
                     if (report.mriImageUrl.isNotBlank()) {
@@ -1670,7 +1683,7 @@ fun DoctorReportCard(
                         Icon(
                             imageVector = Icons.Default.Image,
                             contentDescription = null,
-                            tint = Color(0xFF64748B),
+                            tint = appColors.textMuted,
                             modifier = Modifier.size(28.dp)
                         )
                     }
@@ -1684,16 +1697,16 @@ fun DoctorReportCard(
                         text = report.patientName,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
+                        color = appColors.textPrimary
                     )
 
                     Spacer(Modifier.height(2.dp))
 
                     // Upload Date & Report ID
                     Text(
-                        text = "${report.dateTime.ifBlank { "July 29, 2026" }} • ID: ${report.reportId.take(10)}",
+                        text = "${report.dateTime.ifBlank { "Recent" }} • ID: ${report.reportId.take(10)}",
                         fontSize = 12.sp,
-                        color = Color(0xFF64748B)
+                        color = appColors.textSecondary
                     )
 
                     Spacer(Modifier.height(4.dp))

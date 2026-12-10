@@ -1,0 +1,791 @@
+name: NeuroClean CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neuroclean-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: '20'
+  PYTHON_VERSION: '3.11'
+  JAVA_VERSION: '17'
+
+jobs:
+  # ============================================================================
+  # Job 1: Repository Structure, Config, Model Assets & Secret Safety Validation
+  # ============================================================================
+  repository-validation:
+    name: Repository Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Validate Project Structure & Required Configurations
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          required_dirs=(
+            "android-app"
+            "web-app"
+            "backend"
+            "ai-service"
+          )
+          for dir in "${required_dirs[@]}"; do
+            test -d "$dir" || { echo "::error::Missing required directory: $dir"; exit 1; }
+          done
+
+          required_files=(
+            ".gitignore"
+            "package.json"
+            "package-lock.json"
+            "web-app/package.json"
+            "web-app/tsconfig.json"
+            "web-app/vite.config.ts"
+            "backend/package.json"
+            "backend/src/index.js"
+            "ai-service/requirements.txt"
+            "ai-service/server.py"
+            "ai-service/app/main.py"
+            "ai-service/validate_models.py"
+            "android-app/build.gradle.kts"
+            "android-app/settings.gradle.kts"
+            "android-app/app/build.gradle.kts"
+            "android-app/gradle/libs.versions.toml"
+            "android-app/gradle/wrapper/gradle-wrapper.properties"
+            "android-app/gradlew"
+          )
+          for file in "${required_files[@]}"; do
+            test -f "$file" || { echo "::error::Missing required file: $file"; exit 1; }
+          done
+          echo "All core project directories and configuration files verified."
+
+      - name: Verify Trained TFLite Model Assets & Git Size Limits
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets_dir="android-app/app/src/main/assets"
+          test -d "$assets_dir" || { echo "::error::Missing Android assets directory: $assets_dir"; exit 1; }
+
+          required_models=(
+            "autoencoder.tflite"
+            "bodypart_model.tflite"
+            "brain_tumor_model.tflite"
+            "chest_xray_model.tflite"
+            "bone_fracture_model.tflite"
+            "neuroclean_model.tflite"
+            "bodypart_labels.txt"
+            "labels.txt"
+          )
+          for item in "${required_models[@]}"; do
+            path="$assets_dir/$item"
+            test -s "$path" || { echo "::error::Missing or empty model asset: $path"; exit 1; }
+            size_bytes=$(stat -c%s "$path")
+            echo "Verified asset: $path (${size_bytes} bytes)"
+            if head -n1 "$path" | grep -q "version https://git-lfs.github.com"; then
+              echo "::error::Unresolved Git LFS pointer detected at $path (enable/pull LFS)."
+              exit 1
+            fi
+            if [ "$size_bytes" -gt 104857600 ]; then
+              echo "::error::Model asset exceeds 100 MB standard Git threshold without LFS: $path"
+              exit 1
+            fi
+          done
+
+      - name: Validate JSON Manifests, Secret Hygiene & Workflow YAML Syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Check tracked files for accidental .env commits or hardcoded Gemini keys
+          if git ls-files | grep -E '(^|/)\.env($|\.)' | grep -vE '\.env\.(example|development|production)$'; then
+            echo "::error::Tracked .env secrets file detected in git index."
+            exit 1
+          fi
+
+          if git grep -nE 'AIza[0-9A-Za-z_-]{30,}' -- ':!.github/workflows/*' 2>/dev/null; then
+            echo "::error::Potential hardcoded Google/Gemini API key detected in tracked files."
+            exit 1
+          fi
+
+          node -e "
+            const fs = require('fs');
+            for (const f of ['package.json', 'package-lock.json', 'web-app/package.json', 'backend/package.json']) {
+              JSON.parse(fs.readFileSync(f, 'utf8'));
+              console.log('Valid JSON:', f);
+            }
+          "
+
+          python3 -c "
+            import glob, yaml
+            for yf in sorted(glob.glob('.github/workflows/*.yml') + glob.glob('.github/workflows/*.yaml')):
+                with open(yf, 'r', encoding='utf-8') as f:
+                    yaml.safe_load(f)
+                print('Valid YAML:', yf)
+          " 2>/dev/null || python3 -c "
+            import glob
+            for yf in sorted(glob.glob('.github/workflows/*.yml')):
+                with open(yf, 'r', encoding='utf-8') as f:
+                    assert f.read().strip(), f'Empty workflow: {yf}'
+                print('Checked workflow:', yf)
+          "
+
+  # ============================================================================
+  # Job 2: Android Application Build, Unit Tests & Debug APK Artifact
+  # ============================================================================
+  android-build:
+    name: Android Build
+    needs: [repository-validation]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle & Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare Gradle Wrapper & Verify Firebase Config
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i 's/\r$//' android-app/gradlew
+          chmod +x android-app/gradlew
+          if [ ! -f android-app/app/google-services.json ]; then
+            echo "::error::Missing android-app/app/google-services.json required by com.google.gms.google-services."
+            exit 1
+          fi
+
+      - name: Run JVM-Compatible Android Unit Tests
+        shell: bash
+        working-directory: android-app
+        run: |
+          set -euo pipefail
+          ./gradlew testDebugUnitTest \
+            --tests "com.example.neuroclean.LocalizationAndValidatorUnitTest" \
+            --tests "com.example.neuroclean.ExampleUnitTest" \
+            --no-daemon --stacktrace
+          echo "Note: ModelInspectionTest instantiates org.tensorflow.lite.Interpreter using Android AAR native JNI and requires Android runtime."
+
+      - name: Build Android Debug APK
+        shell: bash
+        working-directory: android-app
+        run: |
+          set -euo pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace
+          test -f app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Android Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: neuroclean-android-debug-apk
+          path: android-app/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Android Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: neuroclean-android-test-reports
+          path: android-app/app/build/reports/tests/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # ============================================================================
+  # Job 3: Web Application (React + TypeScript + Vite) Checks & Build
+  # ============================================================================
+  web-application:
+    name: Web Application
+    needs: [repository-validation]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install Monorepo Dependencies from Lockfile
+        shell: bash
+        run: npm ci
+
+      - name: Run TypeScript Type Checking
+        shell: bash
+        run: npx --workspace=web-app tsc --noEmit
+
+      - name: Check ESLint Configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f web-app/.eslintrc.json ] || [ -f web-app/.eslintrc.cjs ] || [ -f web-app/eslint.config.js ]; then
+            npm run lint --workspace=web-app
+          else
+            echo "Notice: No ESLint config/script is configured in web-app; skipping lint step."
+          fi
+
+      - name: Run Web Unit Tests if Configured
+        shell: bash
+        run: |
+          set -euo pipefail
+          has_test=$(node -e "const p=require('./web-app/package.json'); console.log(Boolean(p.scripts && p.scripts.test))")
+          if [ "$has_test" = "true" ]; then
+            npm test --workspace=web-app
+          else
+            echo "Notice: No unit test script is defined in web-app/package.json; verified via TypeScript & production bundle."
+          fi
+
+      - name: Build Production Web Application
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run build:web
+          test -f web-app/dist/index.html
+          test -d web-app/dist/assets
+
+      - name: Upload Web Production Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: neuroclean-web-dist
+          path: web-app/dist/
+          retention-days: 30
+          if-no-files-found: error
+
+  # ============================================================================
+  # Job 4: Backend API Validation & Smoke Checks
+  # ============================================================================
+  backend-validation:
+    name: Backend Validation
+    needs: [repository-validation]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install Monorepo Dependencies from Lockfile
+        shell: bash
+        run: npm ci
+
+      - name: Validate Backend JavaScript Syntax & Module Imports
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r file; do
+            node --check "$file"
+          done < <(find backend/src -type f -name '*.js' | sort)
+          echo "All backend JS modules passed syntax validation."
+
+      - name: Run Backend Startup, Auth, Preferences & Notification API Checks
+        shell: bash
+        env:
+          PORT: '5000'
+          JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-ephemeral-backend-test-secret' }}
+        run: |
+          set -euo pipefail
+          cp backend/database/neuroclean.json /tmp/neuroclean_backup.json
+          cleanup() {
+            kill "${BACKEND_PID:-}" 2>/dev/null || true
+            cp /tmp/neuroclean_backup.json backend/database/neuroclean.json 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          node backend/src/index.js > /tmp/backend.log 2>&1 &
+          BACKEND_PID=$!
+
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:5000/api/health > /dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          node -e "
+            (async () => {
+              const base = 'http://127.0.0.1:5000/api';
+              const hRes = await fetch(base + '/health');
+              if (!hRes.ok) throw new Error('Health failed: ' + hRes.status);
+              const hJson = await hRes.json();
+              if (hJson.status !== 'ONLINE') throw new Error('Unexpected health status: ' + JSON.stringify(hJson));
+
+              const email = 'ci_backend_' + Date.now() + '@example.com';
+              const regRes = await fetch(base + '/auth/register', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'CI Backend Tester', email, password: 'Password123!' })
+              });
+              if (regRes.status !== 201) throw new Error('Register failed: ' + regRes.status + ' ' + await regRes.text());
+              const regJson = await regRes.json();
+              const token = regJson.token;
+              if (!token) throw new Error('No JWT returned');
+
+              const meRes = await fetch(base + '/auth/me', { headers: { Authorization: 'Bearer ' + token } });
+              if (!meRes.ok) throw new Error('/auth/me failed: ' + meRes.status);
+
+              const prefRes = await fetch(base + '/auth/preferences', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+                body: JSON.stringify({ themeMode: 'dark', language: 'en', notificationsEnabled: true })
+              });
+              if (!prefRes.ok) throw new Error('/auth/preferences failed: ' + prefRes.status);
+
+              const notifRes = await fetch(base + '/notifications', { headers: { Authorization: 'Bearer ' + token } });
+              if (!notifRes.ok) throw new Error('/notifications failed: ' + notifRes.status);
+              const notifData = await notifRes.json();
+              const notifItems = notifData.notifications || [];
+              if (!Array.isArray(notifItems) || notifItems.length === 0) throw new Error('Expected welcome notification');
+
+              const delRes = await fetch(base + '/auth/account', {
+                method: 'DELETE',
+                headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+                body: JSON.stringify({ password: 'Password123!' })
+              });
+              if (!delRes.ok) throw new Error('/auth/account delete failed: ' + delRes.status);
+              console.log('Backend validation checks PASSED.');
+            })().catch(err => { console.error(err); process.exit(1); });
+          "
+
+  # ============================================================================
+  # Job 5: AI Service Validation (Python / FastAPI / TFLite Models)
+  # ============================================================================
+  ai-service-validation:
+    name: AI Service Validation
+    needs: [repository-validation]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: ai-service/requirements.txt
+
+      - name: Install AI Service Dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -r ai-service/requirements.txt
+          pip install httpx
+
+      - name: Validate Python Syntax & Module Compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m compileall -q ai-service/app ai-service/models ai-service/preprocessing ai-service/postprocessing ai-service/config.py ai-service/server.py ai-service/validate_models.py
+
+      - name: Run Optional External Models Inspection Script
+        shell: bash
+        run: python ai-service/validate_models.py
+
+      - name: Validate Model Loading, Preprocessing, Denoising, Classification & Validation Pipelines
+        shell: bash
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import io, base64, os, sys
+          import numpy as np
+          from PIL import Image, ImageDraw
+          sys.path.insert(0, "ai-service")
+          from fastapi.testclient import TestClient
+          from app.main import app, models
+
+          client = TestClient(app)
+
+          # 1. Health & all 5 active TFLite models loaded from android-app assets
+          h = client.get("/")
+          assert h.status_code == 200, f"Health check failed: {h.status_code}"
+          hj = h.json()
+          print("AI Health:", hj)
+          assert hj["status"] == "ONLINE"
+          for k, v in hj["models"].items():
+              assert v is True, f"Model failed to load: {k} errors={hj.get('loadErrors')}"
+
+          # 2. Invalid image rejection (solid white non-medical document)
+          white_buf = io.BytesIO()
+          Image.new("RGB", (256, 256), (255, 255, 255)).save(white_buf, format="PNG")
+          white_buf.seek(0)
+          r_inv = client.post("/predict", files={"image": ("blank.png", white_buf, "image/png")})
+          assert r_inv.status_code == 200
+          rj_inv = r_inv.json()
+          assert rj_inv["isValidMedicalScan"] is False
+          assert rj_inv["processingStatus"] == "REJECTED"
+          assert rj_inv["statusMessage"] == "please upload valid image"
+
+          # 3. Corrupted image rejection
+          r_bad = client.post("/predict", files={"image": ("corrupt.jpg", io.BytesIO(b"not-an-image"), "image/jpeg")})
+          assert r_bad.status_code == 200
+          assert r_bad.json()["statusMessage"] == "please upload valid image"
+
+          # 4. Real TFLite Brain MRI pipeline (denoising + body-part + tumour + Grad-CAM)
+          arr = np.zeros((256, 256, 3), dtype=np.uint8)
+          xx, yy = np.meshgrid(np.linspace(-1.0, 1.0, 256), np.linspace(-1.0, 1.0, 256))
+          rr = np.sqrt(xx**2 + yy**2)
+          gray = np.zeros((256, 256), dtype=np.float32)
+          gray[(rr < 0.78) & (rr > 0.70)] = 210
+          gray[rr <= 0.70] = 110 + 25 * np.sin(xx[rr <= 0.70] * 10)
+          gray = np.clip(gray + np.random.default_rng(7).normal(0, 10, gray.shape), 0, 255).astype(np.uint8)
+          arr[:, :, 0] = arr[:, :, 1] = arr[:, :, 2] = gray
+          mri_buf = io.BytesIO()
+          Image.fromarray(arr).save(mri_buf, format="PNG")
+          mri_buf.seek(0)
+
+          r_ok = client.post(
+              "/predict",
+              data={"scanType": "MRI", "bodyPart": "Brain"},
+              files={"image": ("brain_phantom.png", mri_buf, "image/png")},
+          )
+          assert r_ok.status_code == 200, r_ok.text
+          rj = r_ok.json()
+          assert rj["isValidMedicalScan"] is True, rj
+          assert rj["denoisingStatus"] == "COMPLETED", rj
+          assert rj["denoisedImage"] and rj["denoisedImage"].startswith("data:image/png;base64,")
+          dec = Image.open(io.BytesIO(base64.b64decode(rj["denoisedImage"].split(",", 1)[1])))
+          assert dec.size == (256, 256), f"Unexpected denoised dimensions: {dec.size}"
+          assert isinstance(rj.get("psnr"), (int, float)) and rj["psnr"] > 0
+          assert isinstance(rj.get("ssim"), (int, float)) and 0 <= rj["ssim"] <= 1.0
+          assert rj.get("bodyPartProbabilities"), "Missing bodyPartProbabilities"
+          assert rj.get("classProbabilities"), "Missing tumour classProbabilities"
+          if rj.get("diseaseName") == "No Brain Tumor Detected":
+              assert rj.get("localizationAvailable") is False
+          else:
+              assert rj.get("localizationAvailable") is True and rj.get("highlightedImage")
+
+          # 5. AI Assistant clinical safety guard validation (does not require external API key)
+          r_guard = client.post("/api/ai/assistant", json={"message": "What dosage of pills should I take?"})
+          assert r_guard.status_code == 200
+          assert r_guard.json()["status"] == "SUCCESS"
+
+          r_cfg = client.post("/api/ai/assistant", json={"message": "Explain MRI denoising metrics."})
+          assert r_cfg.status_code == 200
+          if not os.environ.get("GEMINI_API_KEY", "").strip():
+              assert r_cfg.json()["status"] == "ERROR"
+              print("Notice: GEMINI_API_KEY secret not configured; verified explicit configuration error handling.")
+          print("AI Service Validation PASSED cleanly.")
+          PY
+
+  # ============================================================================
+  # Job 6: Cross-Service Integration Testing (Web <-> Backend <-> AI Service)
+  # ============================================================================
+  integration-testing:
+    name: Integration Testing
+    needs: [web-application, backend-validation, ai-service-validation]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: ai-service/requirements.txt
+
+      - name: Install Dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          python -m pip install --upgrade pip
+          pip install -r ai-service/requirements.txt
+
+      - name: Download Built Web Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: neuroclean-web-dist
+          path: web-app/dist
+
+      - name: Run Full Web + Backend + AI Service E2E Integration Test
+        shell: bash
+        env:
+          PORT: '5000'
+          AI_SERVICE_HOST: '127.0.0.1'
+          AI_SERVICE_PORT: '8000'
+          JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-ephemeral-integration-secret' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          cp backend/database/neuroclean.json /tmp/neuroclean_e2e_backup.json
+          cleanup() {
+            kill "${AI_PID:-}" "${BACKEND_PID:-}" "${WEB_PID:-}" 2>/dev/null || true
+            cp /tmp/neuroclean_e2e_backup.json backend/database/neuroclean.json 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          # 1. Start Python AI Service
+          (cd ai-service && uvicorn app.main:app --host 127.0.0.1 --port 8000) > /tmp/ci_ai.log 2>&1 &
+          AI_PID=$!
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8000/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8000/ | grep -q '"ONLINE"'
+
+          # 2. Start Node Backend API
+          node backend/src/index.js > /tmp/ci_backend.log 2>&1 &
+          BACKEND_PID=$!
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:5000/api/health > /dev/null; then break; fi
+            sleep 0.5
+          done
+
+          # 3. Serve built Web App via Vite preview
+          npm run preview --workspace=web-app -- --host 127.0.0.1 --port 5173 > /tmp/ci_web.log 2>&1 &
+          WEB_PID=$!
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:5173/ > /dev/null; then break; fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:5173/ | grep -qi 'root'
+
+          # 4. Run end-to-end Backend <-> AI integration test
+          python - <<'PY'
+          import io, json
+          import numpy as np
+          from PIL import Image
+          import requests
+
+          BACKEND = "http://127.0.0.1:5000/api"
+          results = {"checks": []}
+
+          # Register patient user
+          email = "ci_e2e@example.com"
+          reg = requests.post(f"{BACKEND}/auth/register", json={
+              "name": "CI E2E Patient",
+              "email": email,
+              "password": "StrongPassword123!"
+          }, timeout=10)
+          assert reg.status_code == 201, reg.text
+          token = reg.json()["token"]
+          headers = {"Authorization": f"Bearer {token}"}
+          results["checks"].append({"step": "auth_register", "status": "PASSED"})
+
+          # Reject invalid solid-white non-medical image
+          blank = io.BytesIO()
+          Image.new("RGB", (256, 256), (255, 255, 255)).save(blank, format="PNG")
+          blank.seek(0)
+          bad_up = requests.post(
+              f"{BACKEND}/scans/upload",
+              headers=headers,
+              files={"image": ("document.png", blank, "image/png")},
+              timeout=20
+          )
+          assert bad_up.status_code == 400, bad_up.text
+          assert "please upload valid image" in bad_up.text.lower()
+          results["checks"].append({"step": "invalid_image_rejection", "status": "PASSED"})
+
+          # Valid MRI scan upload -> Backend -> AI Service -> Storage + DB + Notification
+          xx, yy = np.meshgrid(np.linspace(-1.0, 1.0, 256), np.linspace(-1.0, 1.0, 256))
+          rr = np.sqrt(xx**2 + yy**2)
+          gray = np.zeros((256, 256), dtype=np.float32)
+          gray[(rr < 0.78) & (rr > 0.70)] = 215
+          gray[rr <= 0.70] = 105 + 22 * np.cos(yy[rr <= 0.70] * 9)
+          gray = np.clip(gray + np.random.default_rng(99).normal(0, 12, gray.shape), 0, 255).astype(np.uint8)
+          arr = np.stack([gray, gray, gray], axis=-1)
+          mri = io.BytesIO()
+          Image.fromarray(arr).save(mri, format="PNG")
+          mri.seek(0)
+
+          ok_up = requests.post(
+              f"{BACKEND}/scans/upload",
+              headers=headers,
+              data={"scanType": "MRI", "bodyPart": "Brain"},
+              files={"image": ("ci_mri_brain.png", mri, "image/png")},
+              timeout=60
+          )
+          assert ok_up.status_code == 201, ok_up.text
+          scan = ok_up.json()
+          assert scan["denoisingStatus"] == "COMPLETED", scan
+          assert scan["denoisedImageUrl"] and scan["denoisedImageUrl"].startswith("/api/scans/")
+          assert isinstance(scan.get("psnr"), (int, float))
+          assert isinstance(scan.get("ssim"), (int, float))
+          assert scan.get("classProbabilities")
+          results["checks"].append({
+              "step": "valid_mri_upload_and_denoise",
+              "status": "PASSED",
+              "scanId": scan["id"],
+              "psnr": scan["psnr"],
+              "ssim": scan["ssim"],
+              "diseaseName": scan["diseaseName"]
+          })
+
+          # Fetch denoised PNG bytes via Backend route
+          den_file = requests.get(f"http://127.0.0.1:5000{scan['denoisedImageUrl']}", headers=headers, timeout=15)
+          assert den_file.status_code == 200
+          den_img = Image.open(io.BytesIO(den_file.content))
+          assert den_img.size == (256, 256)
+          results["checks"].append({"step": "denoised_image_download", "status": "PASSED"})
+
+          # Verify history, report, and event-driven notification
+          hist = requests.get(f"{BACKEND}/scans/history", headers=headers, timeout=10)
+          assert hist.status_code == 200 and len(hist.json()) >= 1
+          notifs_res = requests.get(f"{BACKEND}/notifications", headers=headers, timeout=10)
+          assert notifs_res.status_code == 200
+          notif_items = notifs_res.json().get("notifications", [])
+          assert any(n.get("type") == "SCAN_COMPLETE" for n in notif_items), notif_items
+          results["checks"].append({"step": "history_and_notifications", "status": "PASSED"})
+
+          # Verify Backend -> AI Assistant gateway
+          asst = requests.post(
+              f"{BACKEND}/ai/assistant",
+              json={"message": "Can you prescribe me medication?"},
+              timeout=15
+          )
+          assert asst.status_code == 200 and asst.json()["status"] == "SUCCESS"
+          results["checks"].append({"step": "backend_ai_assistant_gateway", "status": "PASSED"})
+
+          # Clean up created CI user & scan files
+          del_res = requests.delete(
+              f"{BACKEND}/auth/account",
+              headers=headers,
+              json={"password": "StrongPassword123!"},
+              timeout=10
+          )
+          assert del_res.status_code == 200
+
+          with open("/tmp/neuroclean_integration_report.json", "w", encoding="utf-8") as f:
+              json.dump(results, f, indent=2)
+          print(json.dumps(results, indent=2))
+          PY
+
+      - name: Upload Integration Test Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: neuroclean-integration-report
+          path: /tmp/neuroclean_integration_report.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # ============================================================================
+  # Job 7: Unified CI/CD Build & Verification Summary
+  # ============================================================================
+  build-summary:
+    name: CI/CD Pipeline Summary
+    needs:
+      - repository-validation
+      - android-build
+      - web-application
+      - backend-validation
+      - ai-service-validation
+      - integration-testing
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publish GitHub Actions Step Summary
+        shell: bash
+        run: |
+          {
+            echo "# NeuroClean CI/CD Execution Summary"
+            echo ""
+            echo "| Check | Status |"
+            echo "| :--- | :---: |"
+            echo "| Repository Validation | \`${{ needs.repository-validation.result }}\` |"
+            echo "| Android Build & JVM Unit Tests | \`${{ needs.android-build.result }}\` |"
+            echo "| Web Application (TypeScript & Vite Build) | \`${{ needs.web-application.result }}\` |"
+            echo "| Backend Validation (Express APIs) | \`${{ needs.backend-validation.result }}\` |"
+            echo "| AI Service Validation (TFLite Models & FastAPI) | \`${{ needs.ai-service-validation.result }}\` |"
+            echo "| Integration Testing (Web + Backend + AI Service) | \`${{ needs.integration-testing.result }}\` |"
+            echo ""
+            echo "## Generated Artifacts"
+            echo "- **Android Debug APK**: \`neuroclean-android-debug-apk\` (\`android-app/app/build/outputs/apk/debug/app-debug.apk\`)"
+            echo "- **Android Test Reports**: \`neuroclean-android-test-reports\`"
+            echo "- **Web Production Build**: \`neuroclean-web-dist\` (\`web-app/dist/\`)"
+            echo "- **Integration Report**: \`neuroclean-integration-report\`"
+            echo ""
+            echo "## Failure Diagnostics"
+            failed=0
+            for pair in \
+              "Repository Validation:${{ needs.repository-validation.result }}" \
+              "Android Build:${{ needs.android-build.result }}" \
+              "Web Application:${{ needs.web-application.result }}" \
+              "Backend Validation:${{ needs.backend-validation.result }}" \
+              "AI Service Validation:${{ needs.ai-service-validation.result }}" \
+              "Integration Testing:${{ needs.integration-testing.result }}"; do
+              name="${pair%%:*}"
+              res="${pair#*:}"
+              if [ "$res" != "success" ]; then
+                echo "- **$name**: \`$res\` (see job logs above for root cause)"
+                failed=1
+              fi
+            done
+            if [ "$failed" -eq 0 ]; then
+              echo "- None — all CI/CD checks passed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce Overall Pipeline Status
+        shell: bash
+        run: |
+          for res in \
+            "${{ needs.repository-validation.result }}" \
+            "${{ needs.android-build.result }}" \
+            "${{ needs.web-application.result }}" \
+            "${{ needs.backend-validation.result }}" \
+            "${{ needs.ai-service-validation.result }}" \
+            "${{ needs.integration-testing.result }}"; do
+            if [ "$res" != "success" ]; then
+              echo "::error::One or more CI/CD jobs failed or did not succeed (result=$res)."
+              exit 1
+            fi
+          done

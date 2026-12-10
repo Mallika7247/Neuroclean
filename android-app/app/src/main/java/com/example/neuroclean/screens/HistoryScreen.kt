@@ -36,20 +36,20 @@ import java.util.Locale
 data class MedicalReportItem(
     val reportId: String = "",
     val patientName: String = "Patient",
-    val patientId: String = "P-1001",
-    val age: String = "45",
-    val gender: String = "Male",
+    val patientId: String = "",
+    val age: String = "Not specified",
+    val gender: String = "Not specified",
     val dateTime: String = "",
-    val predictionResult: String = "No Brain Tumor Detected.",
-    val tumorType: String = "No Tumor",
-    val confidenceScore: Double = 95.0,
-    val severity: String = "Low",
-    val brainRegion: String = "Healthy Brain Tissue",
-    val modelVersion: String = "v2.4-TFLite-MobileNet",
-    val analysisDuration: String = "142 ms",
-    val recommendedSpecialist: String = "Neurologist",
-    val recommendations: String = "Routine follow-up",
-    val hospitalNotes: String = "Scan clear",
+    val predictionResult: String = "Pending Review",
+    val tumorType: String = "Unspecified",
+    val confidenceScore: Double = 0.0,
+    val severity: String = "Informational",
+    val brainRegion: String = "Anatomical Region",
+    val modelVersion: String = "NeuroClean TFLite",
+    val analysisDuration: String = "N/A",
+    val recommendedSpecialist: String = "Medical Specialist",
+    val recommendations: String = "Consult a qualified healthcare professional",
+    val hospitalNotes: String = "AI-Assisted Screening Report",
     val mriImageUrl: String = "",
     val pdfUrl: String = "",
     val isReviewed: Boolean = false,
@@ -67,6 +67,8 @@ fun HistoryScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val appColors = com.example.neuroclean.ui.theme.LocalAppColors.current
+    val strings = com.example.neuroclean.i18n.LocalAppStrings.current
     var reports by remember { mutableStateOf<List<MedicalReportItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
@@ -76,14 +78,14 @@ fun HistoryScreen(
 
     LaunchedEffect(Unit) {
         val auth = com.google.firebase.auth.FirebaseAuth.getInstance()
-        val currentUid = auth.currentUser?.uid ?: ""
-        val firestore = FirebaseFirestore.getInstance()
-
-        val query = if (currentUid.isNotEmpty()) {
-            firestore.collection("mri_reports").whereEqualTo("userId", currentUid)
-        } else {
-            firestore.collection("mri_reports")
+        val currentUid = auth.currentUser?.uid.orEmpty()
+        if (currentUid.isEmpty()) {
+            reports = emptyList()
+            isLoading = false
+            return@LaunchedEffect
         }
+        val firestore = FirebaseFirestore.getInstance()
+        val query = firestore.collection("mri_reports").whereEqualTo("userId", currentUid)
 
         query.get()
             .addOnSuccessListener { snapshot ->
@@ -92,20 +94,20 @@ fun HistoryScreen(
                     MedicalReportItem(
                         reportId = data["reportId"] as? String ?: doc.id,
                         patientName = data["patientName"] as? String ?: "Patient",
-                        patientId = data["patientId"] as? String ?: "P-${doc.id.takeLast(4)}",
-                        age = data["age"] as? String ?: "45",
-                        gender = data["gender"] as? String ?: "Male",
+                        patientId = data["patientId"] as? String ?: doc.id.takeLast(8),
+                        age = data["age"] as? String ?: "Not specified",
+                        gender = data["gender"] as? String ?: "Not specified",
                         dateTime = data["dateTime"] as? String ?: (data["uploadDateTime"]?.toString() ?: ""),
-                        predictionResult = data["predictionResult"] as? String ?: "No Brain Tumor Detected.",
-                        tumorType = data["tumorType"] as? String ?: "No Tumor",
-                        confidenceScore = (data["confidenceScore"] as? Number)?.toDouble() ?: 95.0,
-                        severity = data["severity"] as? String ?: "Low",
-                        brainRegion = data["brainRegion"] as? String ?: "Healthy Brain Tissue",
-                        modelVersion = data["modelVersion"] as? String ?: "v2.4-TFLite-MobileNet",
-                        analysisDuration = data["analysisDuration"] as? String ?: "142 ms",
-                        recommendedSpecialist = data["recommendedSpecialist"] as? String ?: "Neurologist",
-                        recommendations = data["recommendations"] as? String ?: "Routine follow-up",
-                        hospitalNotes = data["hospitalNotes"] as? String ?: "Verified AI Medical Analysis",
+                        predictionResult = data["predictionResult"] as? String ?: "Unavailable",
+                        tumorType = data["tumorType"] as? String ?: "Unspecified",
+                        confidenceScore = (data["confidenceScore"] as? Number)?.toDouble() ?: 0.0,
+                        severity = data["severity"] as? String ?: "Informational",
+                        brainRegion = data["brainRegion"] as? String ?: "Anatomical Region",
+                        modelVersion = data["modelVersion"] as? String ?: "NeuroClean TFLite",
+                        analysisDuration = data["analysisDuration"] as? String ?: "N/A",
+                        recommendedSpecialist = data["recommendedSpecialist"] as? String ?: "Medical Specialist",
+                        recommendations = data["recommendations"] as? String ?: "Consult a qualified healthcare professional",
+                        hospitalNotes = data["hospitalNotes"] as? String ?: "AI-Assisted Screening Report",
                         mriImageUrl = data["mriImageUrl"] as? String ?: "",
                         pdfUrl = data["pdfUrl"] as? String ?: "",
                         scanType = data["scanType"] as? String ?: "MRI",
@@ -137,7 +139,7 @@ fun HistoryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.White)
+            .background(appColors.background)
             .padding(20.dp)
     ) {
         Spacer(Modifier.height(10.dp))
@@ -151,14 +153,14 @@ fun HistoryScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
-                    tint = Color(0xFF1E293B)
+                    tint = appColors.textPrimary
                 )
             }
             Spacer(Modifier.width(6.dp))
             Text(
-                text = "Back to Dashboard",
+                text = strings.backToDashboard,
                 fontSize = 15.sp,
-                color = Color(0xFF2563EB),
+                color = appColors.primary,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.clickable { onBack() }
             )
@@ -172,24 +174,24 @@ fun HistoryScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Report History",
+                text = strings.reportHistoryTitle,
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF0F172A)
+                color = appColors.textPrimary
             )
 
             Icon(
                 imageVector = Icons.Default.PictureAsPdf,
                 contentDescription = "PDF Icon",
-                tint = Color(0xFF2563EB),
+                tint = appColors.primary,
                 modifier = Modifier.size(30.dp)
             )
         }
 
         Text(
-            text = "Search & View Saved Medical AI Reports",
+            text = strings.reportHistorySubtitle,
             fontSize = 14.sp,
-            color = Color(0xFF64748B)
+            color = appColors.textSecondary
         )
 
         Spacer(Modifier.height(18.dp))
@@ -198,20 +200,24 @@ fun HistoryScreen(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Search by Patient Name, Date, or Report ID...", fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search", tint = Color(0xFF2563EB)) },
+            placeholder = { Text(strings.searchReportsHint, fontSize = 13.sp, color = appColors.textMuted) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search", tint = appColors.primary) },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
                     IconButton(onClick = { searchQuery = "" }) {
-                        Icon(Icons.Default.Clear, contentDescription = "Clear")
+                        Icon(Icons.Default.Clear, contentDescription = "Clear", tint = appColors.textSecondary)
                     }
                 }
             },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Color(0xFF2563EB),
-                unfocusedBorderColor = Color(0xFFE2E8F0)
+                focusedContainerColor = appColors.inputBackground,
+                unfocusedContainerColor = appColors.inputBackground,
+                focusedTextColor = appColors.textPrimary,
+                unfocusedTextColor = appColors.textPrimary,
+                focusedBorderColor = appColors.primary,
+                unfocusedBorderColor = appColors.inputBorder
             )
         )
 
@@ -219,7 +225,7 @@ fun HistoryScreen(
 
         if (isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Color(0xFF2563EB))
+                CircularProgressIndicator(color = appColors.primary)
             }
         } else if (filteredReports.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -227,15 +233,15 @@ fun HistoryScreen(
                     Icon(
                         imageVector = Icons.Default.FolderOpen,
                         contentDescription = "Empty",
-                        tint = Color(0xFF94A3B8),
+                        tint = appColors.textMuted,
                         modifier = Modifier.size(60.dp)
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = if (searchQuery.isEmpty()) "No Medical Reports Saved Yet" else "No matching reports found",
+                        text = if (searchQuery.isEmpty()) strings.noReportsYet else "No matching reports found",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF64748B)
+                        color = appColors.textSecondary
                     )
                 }
             }
@@ -282,6 +288,8 @@ fun MedicalReportCard(
     onShare: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val appColors = com.example.neuroclean.ui.theme.LocalAppColors.current
+    val strings = com.example.neuroclean.i18n.LocalAppStrings.current
     val severityColor = when (report.severity.lowercase()) {
         "high", "critical" -> Color(0xFFDC2626)
         "moderate" -> Color(0xFFEA580C)
@@ -291,8 +299,8 @@ fun MedicalReportCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        color = Color(0xFFF8FAFC),
-        border = BorderStroke(1.5.dp, Color(0xFFE2E8F0)),
+        color = appColors.cardBackground,
+        border = BorderStroke(1.5.dp, appColors.cardBorder),
         shadowElevation = 2.dp
     ) {
         Column(
@@ -307,7 +315,7 @@ fun MedicalReportCard(
                     Icon(
                         imageVector = Icons.Default.Description,
                         contentDescription = null,
-                        tint = Color(0xFF2563EB),
+                        tint = appColors.primary,
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(Modifier.width(8.dp))
@@ -315,7 +323,7 @@ fun MedicalReportCard(
                         text = report.reportId,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF2563EB)
+                        color = appColors.primary
                     )
                 }
 
@@ -339,7 +347,7 @@ fun MedicalReportCard(
                 text = "Patient: ${report.patientName}",
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF0F172A)
+                color = appColors.textPrimary
             )
 
             Spacer(Modifier.height(4.dp))
@@ -348,11 +356,11 @@ fun MedicalReportCard(
                 text = "Scan: ${report.scanType} • Part: ${report.bodyPart} • Confidence: ${String.format(java.util.Locale.US, "%.1f", report.confidenceScore)}%",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
-                color = Color(0xFF2563EB)
+                color = appColors.primary
             )
 
             Spacer(Modifier.height(14.dp))
-            HorizontalDivider(color = Color(0xFFE2E8F0))
+            HorizontalDivider(color = appColors.cardBorder)
             Spacer(Modifier.height(10.dp))
 
             // Action Buttons: View, Share, Delete
@@ -361,24 +369,24 @@ fun MedicalReportCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 TextButton(onClick = onView) {
-                    Icon(Icons.Default.Visibility, contentDescription = "View", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Visibility, contentDescription = strings.viewLabel, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("View", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(strings.viewLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
 
                 TextButton(onClick = onShare) {
-                    Icon(Icons.Default.Share, contentDescription = "Share", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Share, contentDescription = strings.shareLabel, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Share", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(strings.shareLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
 
                 TextButton(
                     onClick = onDelete,
                     colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFDC2626))
                 ) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Delete, contentDescription = strings.deleteLabel, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Delete", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(strings.deleteLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -390,13 +398,15 @@ fun ViewMedicalReportDialog(
     report: MedicalReportItem,
     onDismiss: () -> Unit
 ) {
+    val appColors = com.example.neuroclean.ui.theme.LocalAppColors.current
+    val strings = com.example.neuroclean.i18n.LocalAppStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = Color(0xFF2563EB))
+                Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = appColors.primary)
                 Spacer(Modifier.width(8.dp))
-                Text("NeuroClean AI Medical Report", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text("NeuroClean AI Medical Report", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = appColors.textPrimary)
             }
         },
         text = {
@@ -423,26 +433,27 @@ fun ViewMedicalReportDialog(
             Button(
                 onClick = onDismiss,
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))
+                colors = ButtonDefaults.buttonColors(containerColor = appColors.primary)
             ) {
-                Text("Close", fontWeight = FontWeight.Bold)
+                Text(strings.closeLabel, fontWeight = FontWeight.Bold)
             }
         },
         shape = RoundedCornerShape(24.dp),
-        containerColor = Color.White
+        containerColor = appColors.dialogBackground
     )
 }
 
 @Composable
 private fun ReportDetailRow(label: String, value: String) {
+    val appColors = com.example.neuroclean.ui.theme.LocalAppColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(text = label, fontSize = 12.sp, color = Color(0xFF64748B))
-        Text(text = value, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0F172A))
+        Text(text = label, fontSize = 12.sp, color = appColors.textSecondary)
+        Text(text = value, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
     }
 }
 

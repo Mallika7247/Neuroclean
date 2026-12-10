@@ -25,7 +25,7 @@ class AIServicePipeline {
       const fileBuffer = fs.readFileSync(imagePath);
       const fileName = path.basename(imagePath);
 
-      let bodyParts = [];
+      const bodyParts = [];
       if (userMetadata.scanType) {
         bodyParts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="scanType"\r\n\r\n${userMetadata.scanType}\r\n`));
       }
@@ -47,12 +47,12 @@ class AIServicePipeline {
           'Content-Type': `multipart/form-data; boundary=${boundary}`,
           'Content-Length': payload.length
         },
-        timeout: 25000
+        timeout: 45000
       };
 
       const req = http.request(options, (res) => {
         let data = '';
-        res.on('data', chunk => data += chunk);
+        res.on('data', chunk => { data += chunk; });
         res.on('end', () => {
           try {
             if (res.statusCode === 200) {
@@ -61,23 +61,30 @@ class AIServicePipeline {
                 isValidMedicalScan: aiRes.isValidMedicalScan !== false,
                 processingStatus: aiRes.processingStatus || 'COMPLETED',
                 statusMessage: aiRes.statusMessage || this.safetyNotice,
+                validationReason: aiRes.validationReason || null,
                 bodyPart: aiRes.bodyPart || 'Unknown',
-                bodyPartConfidence: aiRes.bodyPartConfidence || 0.0,
+                bodyPartConfidence: aiRes.bodyPartConfidence ?? 0.0,
                 scanType: aiRes.scanType || 'MRI',
                 diseaseName: aiRes.diseaseName || 'Analysis Complete',
                 targetClass: aiRes.targetClass || 'Analysis Complete',
-                confidence: aiRes.confidence || 0.0,
+                confidence: aiRes.confidence ?? 0.0,
                 classProbabilities: aiRes.classProbabilities || null,
                 severity: aiRes.severity || 'Low',
                 affectedRegion: aiRes.affectedRegion || 'N/A',
-                localizationStatus: 'NOT_APPLICABLE',
-                localizationMethod: 'NONE',
-                heatmapImage: null,
-                overlayImage: null,
+                localizationAvailable: Boolean(aiRes.localizationAvailable),
+                localizationStatus: aiRes.localizationStatus || 'NOT_APPLICABLE',
+                localizationMethod: aiRes.localizationMethod || 'NONE',
+                localizationWarning: aiRes.localizationWarning || null,
+                heatmapImage: aiRes.heatmapImage || null,
+                highlightedImage: aiRes.highlightedImage || aiRes.overlayImage || null,
+                overlayImage: aiRes.overlayImage || null,
                 denoisedImage: aiRes.denoisedImage || null,
-                psnr: aiRes.psnr || null,
-                ssim: aiRes.ssim || null,
-                explanation: ''
+                denoisingStatus: aiRes.denoisingStatus || (aiRes.denoisedImage ? 'COMPLETED' : 'FAILED'),
+                denoisingError: aiRes.denoisingError || null,
+                denoisingTimeMs: aiRes.denoisingTimeMs ?? null,
+                processingTimeMs: aiRes.processingTimeMs ?? null,
+                psnr: aiRes.psnr ?? null,
+                ssim: aiRes.ssim ?? null
               });
             } else {
               resolve(this.getFallbackResponse(userMetadata, `AI service returned status code ${res.statusCode}`));

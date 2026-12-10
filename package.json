@@ -8,7 +8,7 @@
     "backend": "npm run start --workspace=backend",
     "web": "npm run dev --workspace=web-app",
     "build:web": "npm run build --workspace=web-app",
-    "ai-service": "python ai-service/app.py",
+    "ai-service": "python ai-service/server.py",
     "validate-models": "python ai-service/validate_models.py"
   },
   "workspaces": [

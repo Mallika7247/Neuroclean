@@ -1,6 +1,15 @@
 import React, { useState, useEffect } from 'react';
-import { User, ScanRecord } from './types';
-import { fetchCurrentUser, logoutUser, fetchScanHistory } from './services/api';
+import { User, ScanRecord, UserPreferences, NotificationItem, ThemeMode, LanguageCode } from './types';
+import {
+  fetchCurrentUser,
+  logoutUser,
+  fetchScanHistory,
+  fetchNotifications,
+  markNotificationRead,
+  markAllNotificationsRead,
+  deleteNotification
+} from './services/api';
+import { TRANSLATIONS } from './i18n/translations';
 
 import { Topbar, SidebarNav, BottomMobileNav, NavTab } from './components/Navigation';
 import { SplashScreen } from './components/SplashScreen';
@@ -11,11 +20,28 @@ import { ResultPage } from './pages/ResultPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { AIAssistantPage } from './pages/AIAssistantPage';
+import { NotificationsPage } from './pages/NotificationsPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { AuthPages } from './pages/AuthPages';
+
+const DEFAULT_PREFS: UserPreferences = {
+  themeMode: (localStorage.getItem('neuroclean_theme') as ThemeMode) || 'light',
+  language: (localStorage.getItem('neuroclean_lang') as LanguageCode) || 'en',
+  notificationsEnabled: true,
+  scanCompletionAlerts: true,
+  reportAlerts: true,
+  generalAlerts: true,
+  shareAnalytics: false,
+  shareWithDoctor: true,
+  encryptLocalCache: true
+};
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [scans, setScans] = useState<ScanRecord[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFS);
   const [loading, setLoading] = useState(true);
   const [showSplash, setShowSplash] = useState(true);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
@@ -23,7 +49,32 @@ export function App() {
   const [scanOriginTab, setScanOriginTab] = useState<NavTab>('dashboard');
   const [assistantScanContext, setAssistantScanContext] = useState<ScanRecord | null>(null);
 
-  // Sync state with browser history (Step F: Back Navigation)
+  const t = TRANSLATIONS[preferences.language] || TRANSLATIONS.en;
+
+  // Apply Light / Dark / System theme globally
+  useEffect(() => {
+    localStorage.setItem('neuroclean_theme', preferences.themeMode);
+    localStorage.setItem('neuroclean_lang', preferences.language);
+
+    const applyTheme = () => {
+      let resolved: 'light' | 'dark' = 'light';
+      if (preferences.themeMode === 'dark') {
+        resolved = 'dark';
+      } else if (preferences.themeMode === 'system') {
+        resolved = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      document.documentElement.setAttribute('data-theme', resolved);
+    };
+
+    applyTheme();
+    const mql = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    if (mql && preferences.themeMode === 'system') {
+      mql.addEventListener('change', applyTheme);
+      return () => mql.removeEventListener('change', applyTheme);
+    }
+  }, [preferences.themeMode, preferences.language]);
+
+  // Sync state with browser history
   useEffect(() => {
     const handlePopState = (event: PopStateEvent) => {
       if (event.state) {
@@ -67,18 +118,31 @@ export function App() {
     }
   };
 
+  const refreshScans = async () => {
+    try {
+      const history = await fetchScanHistory();
+      setScans(history);
+    } catch (e) {}
+  };
+
+  const refreshNotifications = async () => {
+    try {
+      const res = await fetchNotifications();
+      setNotifications(res.notifications || []);
+      setUnreadCount(res.unreadCount || 0);
+    } catch (e) {}
+  };
+
   useEffect(() => {
     async function loadData() {
       try {
         const u = await fetchCurrentUser();
         setUser(u);
         if (u) {
-          try {
-            const history = await fetchScanHistory();
-            setScans(history);
-          } catch (err) {
-            setScans([]);
+          if (u.preferences) {
+            setPreferences(prev => ({ ...prev, ...u.preferences }));
           }
+          await Promise.all([refreshScans(), refreshNotifications()]);
         }
       } catch (e) {
         setUser(null);
@@ -89,24 +153,18 @@ export function App() {
     loadData();
   }, []);
 
-  const refreshScans = async () => {
-    if (!user) return;
-    try {
-      const history = await fetchScanHistory();
-      setScans(history);
-    } catch (e) {}
-  };
-
   const handleLogout = async () => {
     await logoutUser();
     setUser(null);
     setScans([]);
+    setNotifications([]);
+    setUnreadCount(0);
     setSelectedScan(null);
     setAssistantScanContext(null);
   };
 
   if (showSplash) {
-    return <SplashScreen onFinish={() => setShowSplash(false)} durationMs={1500} />;
+    return <SplashScreen onFinish={() => setShowSplash(false)} durationMs={1200} />;
   }
 
   if (loading) {
@@ -118,7 +176,19 @@ export function App() {
   }
 
   if (!user) {
-    return <AuthPages onLoginSuccess={(u) => { setUser(u); refreshScans(); }} />;
+    return (
+      <AuthPages
+        t={t}
+        onLoginSuccess={(u) => {
+          setUser(u);
+          if (u.preferences) {
+            setPreferences(prev => ({ ...prev, ...u.preferences }));
+          }
+          refreshScans();
+          refreshNotifications();
+        }}
+      />
+    );
   }
 
   return (
@@ -126,6 +196,8 @@ export function App() {
       <Topbar
         user={user}
         onSelectTab={handleTabChange}
+        unreadCount={unreadCount}
+        t={t}
       />
 
       <div style={{ display: 'flex', flex: 1 }}>
@@ -134,6 +206,8 @@ export function App() {
           onSelectTab={handleTabChange}
           user={user}
           onLogout={handleLogout}
+          unreadCount={unreadCount}
+          t={t}
         />
 
         <main style={{ flex: 1, padding: '28px 36px', overflowY: 'auto', paddingBottom: 80 }}>
@@ -141,12 +215,13 @@ export function App() {
             <ResultPage
               scan={selectedScan}
               user={user}
+              t={t}
               onBack={() => {
-                // Step F: Upload -> Result returns to Dashboard; History -> Result returns to History!
                 const destination = scanOriginTab === 'history' ? 'history' : 'dashboard';
                 setActiveTab(destination);
                 handleScanSelect(null, destination);
                 refreshScans();
+                refreshNotifications();
               }}
               onNavigateToAssistant={(scanCtx) => {
                 setAssistantScanContext(scanCtx);
@@ -159,6 +234,7 @@ export function App() {
                 <DashboardPage
                   user={user}
                   scans={scans}
+                  t={t}
                   onNavigateUpload={() => handleTabChange('upload')}
                   onSelectScan={(s) => handleScanSelect(s, 'dashboard')}
                 />
@@ -166,9 +242,11 @@ export function App() {
 
               {activeTab === 'upload' && (
                 <UploadScanPage
+                  t={t}
                   onScanComplete={(scan) => {
                     handleScanSelect(scan, 'dashboard');
                     refreshScans();
+                    refreshNotifications();
                   }}
                 />
               )}
@@ -176,8 +254,32 @@ export function App() {
               {activeTab === 'history' && (
                 <HistoryPage
                   scans={scans}
+                  t={t}
                   onSelectScan={(s) => handleScanSelect(s, 'history')}
                   onNavigateUpload={() => handleTabChange('upload')}
+                />
+              )}
+
+              {activeTab === 'notifications' && (
+                <NotificationsPage
+                  notifications={notifications}
+                  t={t}
+                  onMarkRead={async (id) => {
+                    await markNotificationRead(id);
+                    refreshNotifications();
+                  }}
+                  onMarkAllRead={async () => {
+                    await markAllNotificationsRead();
+                    refreshNotifications();
+                  }}
+                  onDelete={async (id) => {
+                    await deleteNotification(id);
+                    refreshNotifications();
+                  }}
+                  onViewScan={(scanId) => {
+                    const found = scans.find(s => s.id === scanId);
+                    if (found) handleScanSelect(found, 'notifications');
+                  }}
                 />
               )}
 
@@ -195,15 +297,30 @@ export function App() {
                   initialScanContext={assistantScanContext}
                 />
               )}
+
+              {activeTab === 'settings' && (
+                <SettingsPage
+                  user={user}
+                  preferences={preferences}
+                  t={t}
+                  onUserUpdated={(updated) => setUser(updated)}
+                  onPreferencesChange={(nextPrefs) => setPreferences(nextPrefs)}
+                  onOpenHelp={() => handleTabChange('ai-assistant')}
+                  onScansCleared={() => {
+                    setScans([]);
+                  }}
+                  onLogout={handleLogout}
+                />
+              )}
             </>
           )}
         </main>
       </div>
 
-      {/* Step B: Bottom mobile navigation bar including Upload */}
       <BottomMobileNav
         currentTab={activeTab}
         onSelectTab={handleTabChange}
+        t={t}
       />
     </div>
   );

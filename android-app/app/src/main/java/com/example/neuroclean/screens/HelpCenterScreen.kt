@@ -29,6 +29,8 @@ fun HelpCenterScreen(
     onBack: () -> Unit
 ) {
     val appColors = LocalAppColors.current
+    val strings = com.example.neuroclean.i18n.LocalAppStrings.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     var message by remember { mutableStateOf("") }
     var aiResponse by remember { mutableStateOf("Welcome to NeuroClean AI Assistant. Ask anything about scan validation, denoising, brain tumours, confidence scores, or Grad-CAM heatmaps.") }
     var isQuerying by remember { mutableStateOf(false) }
@@ -59,7 +61,7 @@ fun HelpCenterScreen(
             }
             Spacer(Modifier.width(4.dp))
             Text(
-                text = "Back to Dashboard",
+                text = strings.backToDashboard,
                 fontSize = 15.sp,
                 color = appColors.primary,
                 fontWeight = FontWeight.SemiBold,
@@ -78,7 +80,7 @@ fun HelpCenterScreen(
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                text = "AI Medical Assistant",
+                text = strings.aiAssistantTitle,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
                 color = appColors.textPrimary
@@ -99,7 +101,7 @@ fun HelpCenterScreen(
             value = message,
             onValueChange = { message = it },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("Type your clinical question") },
+            label = { Text(strings.askQuestionHint) },
             placeholder = { Text("e.g. Explain how MRI denoising works") },
             enabled = !isQuerying,
             shape = RoundedCornerShape(16.dp),
@@ -130,7 +132,8 @@ fun HelpCenterScreen(
                         val reply = AIAssistantClient.queryAssistant(
                             userMessage = userMsg,
                             history = chatHistory.toList(),
-                            resultContext = resultContext
+                            resultContext = resultContext,
+                            context = context
                         )
                         chatHistory.add(ChatMessage("assistant", reply))
                         aiResponse = reply
@@ -151,14 +154,14 @@ fun HelpCenterScreen(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Analyzing with Gemini...", fontWeight = FontWeight.Bold)
             } else {
-                Text("Ask NeuroClean AI", fontWeight = FontWeight.Bold)
+                Text(strings.askAiButton, fontWeight = FontWeight.Bold)
             }
         }
 
         Spacer(modifier = Modifier.height(22.dp))
 
         Text(
-            text = "AI Response",
+            text = strings.aiResponseTitle,
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
             color = appColors.textPrimary

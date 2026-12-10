@@ -2,12 +2,14 @@ import React, { useState } from 'react';
 import { UploadCloud, FileCheck, AlertCircle, ArrowRight } from 'lucide-react';
 import { ScanRecord, ScanType } from '../types';
 import { uploadScanFile } from '../services/api';
+import { TranslationBundle, TRANSLATIONS } from '../i18n/translations';
 
 interface UploadScanPageProps {
   onScanComplete: (scan: ScanRecord) => void;
+  t?: TranslationBundle;
 }
 
-export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }) => {
+export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete, t = TRANSLATIONS.en }) => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [fileSize, setFileSize] = useState<string | null>(null);
@@ -23,20 +25,43 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
       setErrorMsg(null);
 
       const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/bmp'];
-      const isAllowedExt = file.name.match(/\.(jpg|jpeg|png|webp|bmp|dcm|dicom)$/i);
+      const isAllowedExt = file.name.match(/\.(jpg|jpeg|png|webp|bmp)$/i);
 
-      if (!allowedTypes.includes(file.type) && !isAllowedExt) {
-        setErrorMsg('Invalid medical image file format. Supported formats: DICOM, JPEG, PNG, WEBP, BMP.');
+      if ((!allowedTypes.includes(file.type) && !isAllowedExt) || file.size === 0) {
+        setSelectedFile(null);
+        setPreviewUrl(null);
+        setErrorMsg(t.upload.invalidImageError);
         return;
       }
 
-      setSelectedFile(file);
-      setFileName(file.name);
-      setFileSize((file.size / (1024 * 1024)).toFixed(2) + ' MB');
-
       const reader = new FileReader();
+      reader.onerror = () => {
+        setSelectedFile(null);
+        setPreviewUrl(null);
+        setErrorMsg(t.upload.invalidImageError);
+      };
       reader.onload = () => {
-        setPreviewUrl(reader.result as string);
+        const dataUrl = reader.result as string;
+        // Verify image actually decodes cleanly in browser
+        const img = new Image();
+        img.onload = () => {
+          if (img.width < 100 || img.height < 100) {
+            setSelectedFile(null);
+            setPreviewUrl(null);
+            setErrorMsg(t.upload.invalidImageError);
+            return;
+          }
+          setSelectedFile(file);
+          setFileName(file.name);
+          setFileSize((file.size / (1024 * 1024)).toFixed(2) + ' MB');
+          setPreviewUrl(dataUrl);
+        };
+        img.onerror = () => {
+          setSelectedFile(null);
+          setPreviewUrl(null);
+          setErrorMsg(t.upload.invalidImageError);
+        };
+        img.src = dataUrl;
       };
       reader.readAsDataURL(file);
     }
@@ -44,17 +69,15 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
 
   const handleAnalyze = async () => {
     if (!selectedFile) {
-      setErrorMsg('Please select a valid medical scan file first.');
+      setErrorMsg(t.upload.invalidImageError);
       return;
     }
 
     setIsAnalyzing(true);
     setErrorMsg(null);
-    setProcessingStatus('Uploading scan & initiating neural pipeline...');
+    setProcessingStatus(t.upload.processing);
 
     try {
-      setProcessingStatus('Running AI anatomical detection & classification...');
-      // Note: We do not force/default body part; the neural model will detect it from the image!
       const result = await uploadScanFile(selectedFile, scanType, '');
       setIsAnalyzing(false);
       setProcessingStatus(null);
@@ -62,7 +85,7 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
     } catch (err: any) {
       setIsAnalyzing(false);
       setProcessingStatus(null);
-      setErrorMsg(err.message || 'Scan processing failed. Please ensure the image is a valid MRI or X-Ray scan.');
+      setErrorMsg(err.message || t.upload.invalidImageError);
     }
   };
 
@@ -70,10 +93,10 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
     <div style={{ maxWidth: 800, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 28 }}>
       <div>
         <h1 style={{ fontSize: '1.75rem', fontWeight: 700, color: 'var(--text-dark)' }}>
-          Upload Medical Scan
+          {t.upload.title}
         </h1>
         <p style={{ fontSize: '0.95rem', color: 'var(--text-muted)', marginTop: 4 }}>
-          Upload an MRI or X-Ray image for neural body-part identification, autoencoder denoising, and disease classification.
+          {t.upload.subtitle}
         </p>
       </div>
 
@@ -91,7 +114,7 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
           }}
         >
           <AlertCircle size={20} style={{ flexShrink: 0 }} />
-          <span style={{ fontSize: '0.92rem', fontWeight: 500 }}>{errorMsg}</span>
+          <span style={{ fontSize: '0.92rem', fontWeight: 600 }}>{errorMsg}</span>
         </div>
       )}
 
@@ -112,7 +135,7 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
           <input
             id="file-upload-input"
             type="file"
-            accept="image/*,.dcm,.dicom"
+            accept="image/png,image/jpeg,image/webp,image/bmp"
             style={{ display: 'none' }}
             onChange={handleFileChange}
           />
@@ -121,7 +144,7 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
               width: 64,
               height: 64,
               borderRadius: '50%',
-              backgroundColor: '#FFFFFF',
+              backgroundColor: 'var(--bg-surface)',
               color: 'var(--primary-blue)',
               display: 'flex',
               alignItems: 'center',
@@ -133,13 +156,13 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
             <UploadCloud size={32} />
           </div>
           <h3 style={{ fontSize: '1.15rem', fontWeight: 600, color: 'var(--text-dark)', marginBottom: 6 }}>
-            {previewUrl ? 'Change Selected Scan' : 'Select MRI or X-Ray Scan Image'}
+            {previewUrl ? t.upload.changeScan : t.upload.selectScan}
           </h3>
           <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', marginBottom: 16 }}>
-            Supports high-resolution PNG, JPEG, WEBP, BMP, or DICOM scans
+            {t.upload.supportedFormats}
           </p>
           <button type="button" className="btn-secondary" style={{ pointerEvents: 'none' }}>
-            Choose File from Computer
+            {t.upload.chooseFile}
           </button>
         </div>
 
@@ -179,13 +202,13 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
             <div style={{ flex: 1 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--status-success-text)' }}>
                 <FileCheck size={18} />
-                <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>Image Ready for Processing</span>
+                <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>{t.upload.ready}</span>
               </div>
               <p style={{ fontSize: '0.9rem', fontWeight: 500, color: 'var(--text-dark)', marginTop: 4 }}>
                 {fileName}
               </p>
               <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: 2 }}>
-                File Size: {fileSize}
+                {fileSize}
               </p>
             </div>
           </div>
@@ -201,7 +224,7 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
           }}
         >
           <div className="form-group">
-            <label className="form-label">Expected Scan Modality</label>
+            <label className="form-label">{t.upload.modality}</label>
             <select
               className="form-input"
               value={scanType}
@@ -213,7 +236,7 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
           </div>
 
           <div className="form-group">
-            <label className="form-label">Anatomical Region</label>
+            <label className="form-label">{t.upload.bodyRegion}</label>
             <div
               style={{
                 padding: '10px 14px',
@@ -225,11 +248,10 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
                 fontWeight: 600,
                 display: 'flex',
                 alignItems: 'center',
-                height: 42,
-                boxSizing: 'border-box'
+                height: 42
               }}
             >
-              ⚡ Automatic AI Body-Part Detection
+              {t.upload.autoDetect}
             </div>
           </div>
         </div>
@@ -248,10 +270,10 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete }
             }}
           >
             {isAnalyzing ? (
-              processingStatus || 'Processing Scan...'
+              processingStatus || t.upload.processing
             ) : (
               <>
-                Upload & Analyze Scan
+                {t.upload.submitBtn}
                 <ArrowRight size={18} />
               </>
             )}

@@ -42,10 +42,19 @@ function deleteScanStorage(userId, scanId) {
   }
 }
 
+function deleteUserStorage(userId) {
+  if (!userId) return;
+  const userRootDir = path.join(STORAGE_ROOT, userId);
+  if (fs.existsSync(userRootDir)) {
+    fs.rmSync(userRootDir, { recursive: true, force: true });
+  }
+}
+
 module.exports = {
   saveFileFromPath,
   saveBuffer,
   getFilePath,
   deleteScanStorage,
+  deleteUserStorage,
   getUserScanDir
 };

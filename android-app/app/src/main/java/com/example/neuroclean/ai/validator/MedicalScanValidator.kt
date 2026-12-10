@@ -15,7 +15,7 @@ data class ScanValidationResult(
 
 object MedicalScanValidator {
     private const val TAG = "MedicalScanValidator"
-    const val REJECTION_MESSAGE = "Please upload a valid MRI or X-Ray image."
+    const val REJECTION_MESSAGE = "please upload valid image"
 
     /**
      * Validates whether the given bitmap is a genuine medical scan image (Brain MRI, Chest X-Ray, Bone X-Ray, Breast, or Skin)

@@ -1,5 +1,6 @@
 import React from 'react';
 import { ScanRecord, User } from '../types';
+import { TranslationBundle, TRANSLATIONS } from '../i18n/translations';
 import { PlusCircle, Activity, FileText, Image as ImageIcon, ArrowRight, CheckCircle2, AlertTriangle } from 'lucide-react';
 
 interface DashboardProps {
@@ -7,14 +8,17 @@ interface DashboardProps {
   scans: ScanRecord[];
   onNavigateUpload: () => void;
   onSelectScan: (scan: ScanRecord) => void;
+  t?: TranslationBundle;
 }
 
 export const DashboardPage: React.FC<DashboardProps> = ({
   user,
   scans,
   onNavigateUpload,
-  onSelectScan
+  onSelectScan,
+  t = TRANSLATIONS.en
 }) => {
+  const isDoctor = user.role === 'Doctor';
   const mriCount = scans.filter(s => s.scanType === 'MRI').length;
   const xrayCount = scans.filter(s => s.scanType === 'X-Ray').length;
 
@@ -36,11 +40,14 @@ export const DashboardPage: React.FC<DashboardProps> = ({
         }}
       >
         <div>
-          <h1 style={{ fontSize: '1.75rem', fontWeight: 700, color: 'var(--text-dark)' }}>
-            Hello, {user.name}
-          </h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <h1 style={{ fontSize: '1.75rem', fontWeight: 700, color: 'var(--text-dark)' }}>
+              {t.dashboard.hello}, {user.name}
+            </h1>
+            <span className="badge badge-blue">{user.role || 'Patient'}</span>
+          </div>
           <p style={{ fontSize: '0.95rem', color: 'var(--text-muted)', marginTop: 4 }}>
-            Welcome to your NeuroClean clinical workstation dashboard.
+            {isDoctor ? t.dashboard.doctorSubtitle : t.dashboard.patientSubtitle}
           </p>
         </div>
 
@@ -50,7 +57,7 @@ export const DashboardPage: React.FC<DashboardProps> = ({
           style={{ padding: '12px 24px', fontSize: '1rem' }}
         >
           <PlusCircle size={20} />
-          Upload New Scan
+          {t.dashboard.uploadNewScan}
         </button>
       </div>
 
@@ -79,7 +86,7 @@ export const DashboardPage: React.FC<DashboardProps> = ({
           </div>
           <div>
             <span style={{ fontSize: '0.875rem', color: 'var(--text-muted)', fontWeight: 500 }}>
-              Total Scans
+              {t.dashboard.totalScans}
             </span>
             <h3 style={{ fontSize: '1.8rem', fontWeight: 700, color: 'var(--text-dark)', marginTop: 2 }}>
               {scans.length}
@@ -93,8 +100,8 @@ export const DashboardPage: React.FC<DashboardProps> = ({
               width: 52,
               height: 52,
               borderRadius: 'var(--radius-md)',
-              backgroundColor: '#EFF6FF',
-              color: '#2563EB',
+              backgroundColor: 'var(--info-banner-bg)',
+              color: 'var(--primary-blue)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center'
@@ -104,7 +111,7 @@ export const DashboardPage: React.FC<DashboardProps> = ({
           </div>
           <div>
             <span style={{ fontSize: '0.875rem', color: 'var(--text-muted)', fontWeight: 500 }}>
-              MRI Scans
+              {t.dashboard.mriScans}
             </span>
             <h3 style={{ fontSize: '1.8rem', fontWeight: 700, color: 'var(--text-dark)', marginTop: 2 }}>
               {mriCount}
@@ -118,8 +125,8 @@ export const DashboardPage: React.FC<DashboardProps> = ({
               width: 52,
               height: 52,
               borderRadius: 'var(--radius-md)',
-              backgroundColor: '#F0FDF4',
-              color: '#16A34A',
+              backgroundColor: 'var(--status-success-bg)',
+              color: 'var(--status-success-text)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center'
@@ -129,7 +136,7 @@ export const DashboardPage: React.FC<DashboardProps> = ({
           </div>
           <div>
             <span style={{ fontSize: '0.875rem', color: 'var(--text-muted)', fontWeight: 500 }}>
-              X-Ray Scans
+              {t.dashboard.xrayScans}
             </span>
             <h3 style={{ fontSize: '1.8rem', fontWeight: 700, color: 'var(--text-dark)', marginTop: 2 }}>
               {xrayCount}
@@ -152,22 +159,32 @@ export const DashboardPage: React.FC<DashboardProps> = ({
         >
           <div>
             <h2 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--text-dark)' }}>
-              Recent Scans
+              {t.dashboard.recentScans}
             </h2>
             <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-              Latest processed MRI and X-Ray diagnostics
+              {isDoctor ? t.dashboard.recentDescDoctor : t.dashboard.recentDescPatient}
             </p>
           </div>
         </div>
 
         {scans.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>
-            No medical scans uploaded yet. Click "Upload New Scan" to process your first image.
+            {t.dashboard.noScans}
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {scans.slice(0, 5).map(scan => {
-              const isDetected = scan.tumourStatus === 'Tumour Detected';
+            {scans.slice(0, 6).map(scan => {
+              const label = (scan.diseaseName || scan.tumourStatus || '').toLowerCase();
+              const isAlert =
+                label.includes('glioma') ||
+                label.includes('meningioma') ||
+                label.includes('pituitary') ||
+                label.includes('fracture') ||
+                label.includes('pneumonia') ||
+                label.includes('detected');
+              const isNormal = label.includes('no ') || label.includes('normal');
+              const showWarning = isAlert && !isNormal;
+
               return (
                 <div
                   key={scan.id}
@@ -195,7 +212,7 @@ export const DashboardPage: React.FC<DashboardProps> = ({
                       }}
                     >
                       <img
-                        src={scan.originalImageUrl}
+                        src={scan.denoisedImageUrl || scan.originalImageUrl}
                         alt="Scan preview"
                         style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                       />
@@ -204,37 +221,32 @@ export const DashboardPage: React.FC<DashboardProps> = ({
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         <span className="badge badge-blue">{scan.scanType}</span>
                         <span style={{ fontWeight: 600, fontSize: '0.95rem', color: 'var(--text-dark)' }}>
-                          {scan.bodyPart} Region
+                          {scan.detectedBodyPart || scan.bodyPart}
                         </span>
+                        {isDoctor && scan.patientName && (
+                          <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                            • {scan.patientName}
+                          </span>
+                        )}
                       </div>
                       <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block', marginTop: 4 }}>
-                        Uploaded {new Date(scan.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+                        {new Date(scan.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
                       </span>
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                    <span className={isDetected ? 'badge badge-warning' : 'badge badge-success'}>
-                      {isDetected ? (
-                        <>
-                          <AlertTriangle size={14} style={{ marginRight: 4 }} />
-                          Tumour Detected ({scan.confidence}%)
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle2 size={14} style={{ marginRight: 4 }} />
-                          No Tumour Detected ({scan.confidence}%)
-                        </>
-                      )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <span className={showWarning ? 'badge badge-warning' : 'badge badge-success'}>
+                      {showWarning ? <AlertTriangle size={14} style={{ marginRight: 4 }} /> : <CheckCircle2 size={14} style={{ marginRight: 4 }} />}
+                      {scan.diseaseName || scan.tumourStatus} ({typeof scan.confidence === 'number' ? scan.confidence.toFixed(1) : scan.confidence}%)
                     </span>
 
                     <button
-                      id={`view-result-dashboard-${scan.id}`}
                       onClick={() => onSelectScan(scan)}
                       className="btn-outline"
                       style={{ padding: '6px 14px', fontSize: '0.85rem' }}
                     >
-                      View Result
+                      {t.dashboard.viewResult}
                       <ArrowRight size={14} />
                     </button>
                   </div>

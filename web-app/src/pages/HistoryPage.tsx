@@ -1,37 +1,46 @@
 import React, { useState } from 'react';
 import { ScanRecord } from '../types';
-import { Search, Filter, Calendar, Download, Eye, AlertTriangle, CheckCircle2, UploadCloud, FileImage } from 'lucide-react';
-import { getFileUrl } from '../services/api';
+import { TranslationBundle, TRANSLATIONS } from '../i18n/translations';
+import { Search, Filter, Calendar, Download, Eye, UploadCloud, FileImage } from 'lucide-react';
 
 interface HistoryPageProps {
   scans: ScanRecord[];
   onSelectScan: (scan: ScanRecord) => void;
   onNavigateUpload: () => void;
+  t?: TranslationBundle;
 }
 
-export const HistoryPage: React.FC<HistoryPageProps> = ({ scans, onSelectScan, onNavigateUpload }) => {
+export const HistoryPage: React.FC<HistoryPageProps> = ({ scans, onSelectScan, onNavigateUpload, t = TRANSLATIONS.en }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'MRI' | 'X-Ray'>('ALL');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'Tumour Detected' | 'No Tumour Detected'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ABNORMAL' | 'NORMAL'>('ALL');
+
+  const isAbnormalScan = (scan: ScanRecord) => {
+    const lbl = (scan.diseaseName || scan.tumourStatus || '').toLowerCase();
+    if (lbl.includes('no ') || lbl.includes('normal')) return false;
+    return lbl.includes('glioma') || lbl.includes('meningioma') || lbl.includes('pituitary') || lbl.includes('fracture') || lbl.includes('pneumonia') || lbl.includes('detected');
+  };
 
   const filteredScans = scans.filter(scan => {
-    const matchesSearch = scan.bodyPart.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          scan.id.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesSearch =
+      (scan.detectedBodyPart || scan.bodyPart || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (scan.diseaseName || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+      scan.id.toLowerCase().includes(searchTerm.toLowerCase());
     const matchesType = typeFilter === 'ALL' || scan.scanType === typeFilter;
-    const matchesStatus = statusFilter === 'ALL' || scan.tumourStatus === statusFilter;
+    const abnormal = isAbnormalScan(scan);
+    const matchesStatus = statusFilter === 'ALL' || (statusFilter === 'ABNORMAL' ? abnormal : !abnormal);
     return matchesSearch && matchesType && matchesStatus;
   });
 
   const handleDownloadImage = (scan: ScanRecord) => {
     const link = document.createElement('a');
     link.href = scan.denoisedImageUrl || scan.originalImageUrl;
-    link.download = `NeuroClean_${scan.scanType}_${scan.bodyPart}_${scan.id}.jpg`;
+    link.download = `NeuroClean_${scan.scanType}_${scan.bodyPart}_${scan.id}.png`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
-  // EMPTY STATE WHEN USER HAS NO SCANS AT ALL
   if (scans.length === 0) {
     return (
       <div
@@ -64,11 +73,11 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ scans, onSelectScan, o
         </div>
 
         <h2 style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--text-dark)' }}>
-          No Scans Yet
+          {t.nav.history}
         </h2>
-        
+
         <p style={{ fontSize: '0.925rem', color: 'var(--text-muted)', maxWidth: 400 }}>
-          You haven't uploaded any MRI or X-Ray scans to your workstation archive yet.
+          {t.dashboard.noScans}
         </p>
 
         <button
@@ -77,7 +86,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ scans, onSelectScan, o
           style={{ padding: '12px 24px', fontSize: '1rem', marginTop: 12 }}
         >
           <UploadCloud size={20} />
-          Upload Your First Scan
+          {t.dashboard.uploadNewScan}
         </button>
       </div>
     );
@@ -88,16 +97,16 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ scans, onSelectScan, o
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
         <div>
           <h1 style={{ fontSize: '1.75rem', fontWeight: 700, color: 'var(--text-dark)' }}>
-            Scan History & Archive
+            {t.nav.history}
           </h1>
           <p style={{ fontSize: '0.95rem', color: 'var(--text-muted)', marginTop: 4 }}>
-            Access and inspect previous MRI and X-Ray diagnostic records.
+            {t.dashboard.recentDescDoctor}
           </p>
         </div>
 
         <button onClick={onNavigateUpload} className="btn-primary">
           <UploadCloud size={18} />
-          Upload New Scan
+          {t.dashboard.uploadNewScan}
         </button>
       </div>
 
@@ -118,7 +127,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ scans, onSelectScan, o
             type="text"
             className="form-input"
             style={{ paddingLeft: 38 }}
-            placeholder="Search by body part or scan ID..."
+            placeholder="Search by body part, finding, or scan ID..."
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
           />
@@ -145,9 +154,9 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ scans, onSelectScan, o
             value={statusFilter}
             onChange={e => setStatusFilter(e.target.value as any)}
           >
-            <option value="ALL">All Diagnostic Statuses</option>
-            <option value="Tumour Detected">Tumour Detected</option>
-            <option value="No Tumour Detected">No Tumour Detected</option>
+            <option value="ALL">All Findings</option>
+            <option value="ABNORMAL">Abnormal / Alerts</option>
+            <option value="NORMAL">Normal / Healthy</option>
           </select>
         </div>
       </div>
@@ -160,7 +169,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ scans, onSelectScan, o
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 20 }}>
           {filteredScans.map(scan => {
-            const isDetected = scan.tumourStatus === 'Tumour Detected' || scan.tumourStatus === 'TUMOUR_DETECTED';
+            const isDetected = isAbnormalScan(scan);
             return (
               <div key={scan.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                 <div
@@ -183,7 +192,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ scans, onSelectScan, o
                   </div>
                   <div style={{ position: 'absolute', top: 10, right: 10 }}>
                     <span className={isDetected ? 'badge badge-warning' : 'badge badge-success'}>
-                      {scan.tumourStatus}
+                      {scan.diseaseName || scan.tumourStatus}
                     </span>
                   </div>
                 </div>
@@ -191,10 +200,10 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ scans, onSelectScan, o
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-dark)' }}>
-                      {scan.bodyPart} Region
+                      {scan.detectedBodyPart || scan.bodyPart} Region
                     </h3>
-                    <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                      {scan.id}
+                    <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                      {scan.denoisedImageUrl ? 'Denoised' : 'Original'}
                     </span>
                   </div>
 
@@ -202,7 +211,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ scans, onSelectScan, o
                     <Calendar size={14} />
                     {new Date(scan.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
                     <span style={{ marginLeft: 'auto', fontWeight: 500 }}>
-                      Status: {scan.processingStatus}
+                      {scan.psnr ? `PSNR ${scan.psnr} dB` : scan.processingStatus}
                     </span>
                   </div>
                 </div>
@@ -226,13 +235,12 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ scans, onSelectScan, o
                   </button>
 
                   <button
-                    id={`view-result-history-${scan.id}`}
                     onClick={() => onSelectScan(scan)}
                     className="btn-primary"
                     style={{ padding: '6px 14px', fontSize: '0.85rem' }}
                   >
                     <Eye size={14} />
-                    View Result
+                    {t.dashboard.viewResult}
                   </button>
                 </div>
               </div>

@@ -46,6 +46,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+import com.example.neuroclean.ui.theme.LocalAppColors
+import com.example.neuroclean.i18n.LocalAppStrings
+import com.example.neuroclean.utils.NotificationEngine
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+
 @Composable
 fun ResultScreen(
     originalBitmap: Bitmap?,
@@ -61,12 +67,17 @@ fun ResultScreen(
     userRole: String = "Doctor",
     mriImageUrl: String = "",
     reportId: String = "",
+    denoisingError: String? = null,
+    gradCamOverlayBitmap: Bitmap? = null,
+    gradCamHeatmapBitmap: Bitmap? = null,
     onBackHome: () -> Unit,
     onUploadAgain: () -> Unit,
     onFindSpecialists: ((String) -> Unit)? = null,
     onCompareScans: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val appColors = LocalAppColors.current
+    val strings = LocalAppStrings.current
 
     BackHandler {
         onBackHome()
@@ -77,7 +88,10 @@ fun ResultScreen(
     var visibleState by remember { mutableStateOf(false) }
     var showFullReportDialog by remember { mutableStateOf(false) }
     var showFullScreenViewer by remember { mutableStateOf(false) }
-    var selectedImageTab by remember { mutableIntStateOf(0) }
+    var selectedImageTab by remember(denoisedBitmap, originalBitmap, gradCamOverlayBitmap) {
+        mutableIntStateOf(if (denoisedBitmap != null) 1 else 0)
+    }
+    var sliderFraction by remember(denoisedBitmap, originalBitmap) { mutableFloatStateOf(0.5f) }
 
     val confidenceIndicatorColor = when {
         confidence >= 95.0f -> Color(0xFF16A34A) // Green (95–100%)
@@ -90,6 +104,11 @@ fun ResultScreen(
     val currentUser = auth.currentUser
     val patientName = currentUser?.displayName ?: currentUser?.email?.substringBefore("@") ?: "Patient"
     val userId = currentUser?.uid ?: "user_${System.currentTimeMillis()}"
+    var patientAge by remember { mutableStateOf("Not specified") }
+    var patientGender by remember { mutableStateOf("Not specified") }
+    val inferredScanType = remember(bodyPart) {
+        if (bodyPart.equals("Brain", ignoreCase = true)) "MRI" else "X-Ray"
+    }
     val currentReportId = remember { reportId.ifEmpty { "report_${System.currentTimeMillis()}_$userId" } }
     val formattedDateTime = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date()) }
 
@@ -98,17 +117,34 @@ fun ResultScreen(
         // Requirement 9: Log AI Prediction Success
         android.util.Log.d("NeuroCleanStorage", "AI prediction success: $prediction (confidence: ${String.format(java.util.Locale.US, "%.1f", confidence)}%)")
 
+        if (currentUser != null) {
+            FirebaseFirestore.getInstance().collection("users").document(currentUser.uid).get()
+                .addOnSuccessListener { doc ->
+                    val fetchedAge = doc.get("age")?.toString()?.takeIf { it.isNotBlank() }
+                        ?: doc.getString("dateOfBirth")?.takeIf { it.isNotBlank() }
+                    val fetchedGender = doc.getString("gender")?.takeIf { it.isNotBlank() }
+                    if (fetchedAge != null) patientAge = fetchedAge
+                    if (fetchedGender != null) patientGender = fetchedGender
+                }
+        }
+
         // Auto-save to Firebase Firestore and Storage on result view
         saveAnalysisToFirebase(
             context = context,
-            bitmap = denoisedBitmap ?: originalBitmap,
+            originalBitmap = originalBitmap,
+            denoisedBitmap = denoisedBitmap,
+            gradCamOverlayBitmap = gradCamOverlayBitmap,
             prediction = prediction,
             confidence = confidence,
+            bodyPart = bodyPart,
+            scanType = inferredScanType,
             psnr = psnr,
             ssim = ssim,
             userRole = userRole,
             reportId = currentReportId,
             patientName = patientName,
+            patientAge = patientAge,
+            patientGender = patientGender,
             userId = userId,
             predictionTimeMs = predictionTimeMs,
             modelVersion = modelVersion,
@@ -234,7 +270,7 @@ fun ResultScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.White)
+                .background(appColors.background)
                 .padding(20.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -250,14 +286,14 @@ fun ResultScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = Color(0xFF1E293B)
+                        tint = appColors.textPrimary
                     )
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "Back to Dashboard",
+                    text = strings.backToDashboard,
                     fontSize = 15.sp,
-                    color = Color(0xFF2563EB),
+                    color = appColors.primary,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.clickable { onBackHome() }
                 )
@@ -271,16 +307,16 @@ fun ResultScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Diagnostic Result",
+                    text = strings.diagnosticResult,
                     fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
+                    color = appColors.textPrimary
                 )
 
                 Icon(
                     imageVector = Icons.Default.PictureAsPdf,
                     contentDescription = "PDF Icon",
-                    tint = Color(0xFF2563EB),
+                    tint = appColors.primary,
                     modifier = Modifier.size(32.dp)
                 )
             }
@@ -289,65 +325,92 @@ fun ResultScreen(
                 text = "NeuroClean AI Medical Report",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color(0xFF2563EB)
+                color = appColors.primary
             )
 
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(12.dp))
 
-            // Medical Scan Display Card with Original / Denoised / Highlighted Selector
+            // AI-Assisted Screening Notice Banner
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = appColors.primaryLight,
+                border = BorderStroke(1.dp, appColors.primary.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = appColors.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = strings.aiDisclaimerNotice,
+                        fontSize = 12.sp,
+                        color = appColors.textPrimary
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            val isBrainDomain = bodyPart.equals("Brain", ignoreCase = true)
+            val hasGradCam = isBrainDomain && gradCamOverlayBitmap != null
+
+            // Medical Scan Display Card with Original / Denoised / Slider / Grad-CAM Selector
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
-                color = Color(0xFFF8FAFC),
-                border = BorderStroke(1.5.dp, Color(0xFFE2E8F0)),
+                color = appColors.cardBackground,
+                border = BorderStroke(1.5.dp, appColors.cardBorder),
                 shadowElevation = 2.dp
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Segmented Control Tabs for Original / Denoised Scan
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFFE2E8F0), RoundedCornerShape(12.dp))
+                            .background(appColors.surface, RoundedCornerShape(12.dp))
                             .padding(4.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { selectedImageTab = 0 },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (selectedImageTab == 0) Color.White else Color.Transparent,
-                            shadowElevation = if (selectedImageTab == 0) 1.dp else 0.dp
-                        ) {
-                            Text(
-                                text = "Original Scan",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (selectedImageTab == 0) Color(0xFF2563EB) else Color(0xFF64748B),
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            )
+                        val tabs = buildList {
+                            add(0 to strings.originalScan)
+                            add(1 to strings.denoisedScan)
+                            if (denoisedBitmap != null && originalBitmap != null) {
+                                add(2 to strings.comparisonSlider)
+                            }
+                            if (hasGradCam) {
+                                add(3 to strings.gradCamHeatmap)
+                            }
                         }
 
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { selectedImageTab = 1 },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (selectedImageTab == 1) Color.White else Color.Transparent,
-                            shadowElevation = if (selectedImageTab == 1) 1.dp else 0.dp
-                        ) {
-                            Text(
-                                text = "Denoised Scan",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (selectedImageTab == 1) Color(0xFF2563EB) else Color(0xFF64748B),
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            )
+                        tabs.forEach { (tabIdx, tabLabel) ->
+                            val isSelected = selectedImageTab == tabIdx
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { selectedImageTab = tabIdx },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) appColors.primary else Color.Transparent,
+                                shadowElevation = if (isSelected) 1.dp else 0.dp
+                            ) {
+                                Text(
+                                    text = tabLabel,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSelected) Color.White else appColors.textSecondary,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                                )
+                            }
                         }
                     }
 
@@ -355,17 +418,62 @@ fun ResultScreen(
 
                     val activeDisplayBitmap = when (selectedImageTab) {
                         1 -> denoisedBitmap
+                        3 -> gradCamOverlayBitmap
                         else -> originalBitmap
                     }
 
-                    if (selectedImageTab == 1 && denoisedBitmap == null) {
-                        // Display clean state when Denoising is not available
+                    if (selectedImageTab == 2 && originalBitmap != null && denoisedBitmap != null) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(260.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.Black),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    bitmap = denoisedBitmap.asImageBitmap(),
+                                    contentDescription = strings.denoisedScan,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Fit,
+                                    filterQuality = androidx.compose.ui.graphics.FilterQuality.High
+                                )
+                                Image(
+                                    bitmap = originalBitmap.asImageBitmap(),
+                                    contentDescription = strings.originalScan,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .drawWithContent {
+                                            clipRect(right = size.width * sliderFraction) {
+                                                this@drawWithContent.drawContent()
+                                            }
+                                        },
+                                    contentScale = ContentScale.Fit,
+                                    filterQuality = androidx.compose.ui.graphics.FilterQuality.High
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Slider(
+                                value = sliderFraction,
+                                onValueChange = { sliderFraction = it },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(strings.originalScan, fontSize = 11.sp, color = appColors.textSecondary)
+                                Text(strings.denoisedScan, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = appColors.primary)
+                            }
+                        }
+                    } else if (selectedImageTab == 1 && denoisedBitmap == null) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(220.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xFFF1F5F9)),
+                                .background(appColors.surface),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(
@@ -374,27 +482,42 @@ fun ResultScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Info,
-                                    contentDescription = "Denoising Unavailable",
-                                    tint = Color(0xFF64748B),
+                                    contentDescription = strings.denoisingUnavailable,
+                                    tint = Color(0xFFDC2626),
                                     modifier = Modifier.size(36.dp)
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Text(
-                                    text = "Denoising unavailable",
+                                    text = strings.denoisingUnavailable,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF334155)
+                                    color = appColors.textPrimary
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Trained autoencoder model could not process this image.",
+                                    text = denoisingError ?: strings.denoisingUnavailableDetail,
                                     fontSize = 12.sp,
-                                    color = Color(0xFF64748B),
+                                    color = appColors.textSecondary,
                                     textAlign = TextAlign.Center
                                 )
                             }
                         }
                     } else if (activeDisplayBitmap != null) {
+                        if (selectedImageTab == 3 && hasGradCam) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFFFFBEB),
+                                border = BorderStroke(1.dp, Color(0xFFFDE68A))
+                            ) {
+                                Text(
+                                    text = strings.gradCamWarning,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF92400E),
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -413,35 +536,79 @@ fun ResultScreen(
                             )
                         }
                     } else {
-                        Text("Scan Image Unavailable", fontSize = 13.sp, color = Color(0xFF64748B))
+                        Text("Scan Image Unavailable", fontSize = 13.sp, color = appColors.textSecondary)
                     }
 
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = appColors.cardBorder)
+                    Spacer(Modifier.height(10.dp))
+
+                    // Quantitative Denoising Quality Metrics & Processing Time
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(horizontalAlignment = Alignment.Start) {
+                            Text("Denoising Status", fontSize = 11.sp, color = appColors.textSecondary)
+                            Text(
+                                text = if (denoisedBitmap != null) "Enhanced (Autoencoder)" else "Failed",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (denoisedBitmap != null) Color(0xFF16A34A) else Color(0xFFDC2626)
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("PSNR / SSIM", fontSize = 11.sp, color = appColors.textSecondary)
+                            Text(
+                                text = if (denoisedBitmap != null && psnr != null && ssim != null) {
+                                    "${String.format(Locale.US, "%.2f", psnr)} dB / ${String.format(Locale.US, "%.3f", ssim)}"
+                                } else {
+                                    "N/A"
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = appColors.textPrimary
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("Duration", fontSize = 11.sp, color = appColors.textSecondary)
+                            Text(
+                                text = "${predictionTimeMs} ms",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = appColors.primary
+                            )
+                        }
+                    }
                 }
             }
 
             val currentActiveBitmap = when (selectedImageTab) {
                 1 -> denoisedBitmap
+                3 -> gradCamOverlayBitmap
                 else -> originalBitmap
             }
 
             if (showFullScreenViewer && currentActiveBitmap != null) {
                 FullScreenImageViewer(
                     bitmap = currentActiveBitmap,
-                    title = if (selectedImageTab == 1) "Denoised Medical Scan" else "Original Medical Scan",
+                    title = when (selectedImageTab) {
+                        1 -> strings.denoisedScan
+                        3 -> strings.gradCamHeatmap
+                        else -> strings.originalScan
+                    },
                     onDismiss = { showFullScreenViewer = false }
                 )
             }
 
             Spacer(Modifier.height(20.dp))
 
-            val isBrainDomain = bodyPart.equals("Brain", ignoreCase = true)
-
             // AI Prediction Card with 4-Tier Confidence Indicator
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
-                color = Color(0xFFF8FAFC),
-                border = BorderStroke(1.5.dp, Color(0xFFE2E8F0)),
+                color = appColors.cardBackground,
+                border = BorderStroke(1.5.dp, appColors.cardBorder),
                 shadowElevation = 3.dp
             ) {
                 Column(
@@ -502,7 +669,7 @@ fun ResultScreen(
                         },
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
+                        color = appColors.textPrimary
                     )
 
                     Spacer(Modifier.height(10.dp))
@@ -513,7 +680,7 @@ fun ResultScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(if (isBrainDomain || isChestOrBone) "Disease Prediction Confidence" else "Body Part Classification Confidence", fontSize = 14.sp, color = Color(0xFF64748B))
+                        Text(if (isBrainDomain || isChestOrBone) "Disease Prediction Confidence" else "Body Part Classification Confidence", fontSize = 14.sp, color = appColors.textSecondary)
                         Text(
                             text = "${"%.1f".format(activeConfidence)}%",
                             fontSize = 14.sp,
@@ -693,8 +860,9 @@ fun ResultScreen(
                                 reportId = currentReportId,
                                 patientName = patientName,
                                 patientId = userId,
-                                age = "45",
-                                gender = "Male",
+                                bodyPart = bodyPart,
+                                age = patientAge,
+                                gender = patientGender,
                                 dateTime = formattedDateTime,
                                 prediction = prediction,
                                 tumorType = prediction,
@@ -793,8 +961,9 @@ fun ResultScreen(
                                 reportId = currentReportId,
                                 patientName = patientName,
                                 patientId = userId,
-                                age = "45",
-                                gender = "Male",
+                                bodyPart = bodyPart,
+                                age = patientAge,
+                                gender = patientGender,
                                 dateTime = formattedDateTime,
                                 prediction = prediction,
                                 tumorType = prediction,
@@ -901,13 +1070,13 @@ fun ResultScreen(
                 ) {
                     ResultDetailRow("Patient Name", patientName)
                     ResultDetailRow("Patient ID", userId.take(8))
-                    ResultDetailRow("Age / Gender", "45 / Male")
+                    ResultDetailRow("Age / Gender", "$patientAge / $patientGender")
                     ResultDetailRow("Date & Time", formattedDateTime)
                     ResultDetailRow("Prediction Result", prediction)
-                    ResultDetailRow("Tumor Type", prediction)
+                    ResultDetailRow("Detected Body Part", bodyPart.replaceFirstChar { it.uppercase() })
                     ResultDetailRow("Confidence Score", "${"%.1f".format(confidence)}%")
                     ResultDetailRow("Severity", severity)
-                    ResultDetailRow("Brain Region", affectedRegion)
+                    ResultDetailRow("Affected Region", affectedRegion)
                     ResultDetailRow("AI Model Version", modelVersion)
                     ResultDetailRow("Analysis Duration", "${predictionTimeMs} ms")
                     ResultDetailRow("Recommended Specialist", specialist)
@@ -925,20 +1094,21 @@ fun ResultScreen(
                 }
             },
             shape = RoundedCornerShape(24.dp),
-            containerColor = Color.White
+            containerColor = appColors.dialogBackground
         )
     }
 }
 
 @Composable
-fun ResultDetailRow(label: String, value: String, color: Color = Color(0xFF1E293B)) {
+fun ResultDetailRow(label: String, value: String, color: Color? = null) {
+    val appColors = LocalAppColors.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = label, fontSize = 13.sp, color = Color(0xFF64748B))
-        Text(text = value, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = color)
+        Text(text = label, fontSize = 13.sp, color = appColors.textSecondary)
+        Text(text = value, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = color ?: appColors.textPrimary)
     }
 }
 
@@ -1017,7 +1187,7 @@ private fun generatePdfReportFile(
     drawRow("Tumor Type", tumorType)
     drawRow("Confidence Score", "${"%.1f".format(confidence)}%")
     drawRow("Severity Level", severity)
-    drawRow("Affected Brain Region", affectedRegion)
+    drawRow("Affected Region", affectedRegion)
     drawRow("AI Model Version", modelVersion)
     drawRow("Analysis Duration", analysisDuration)
     drawRow("Recommended Specialist", specialist)
@@ -1094,14 +1264,20 @@ private fun shareMedicalReportFull(
 
 private fun saveAnalysisToFirebase(
     context: Context,
-    bitmap: Bitmap?,
+    originalBitmap: Bitmap?,
+    denoisedBitmap: Bitmap?,
+    gradCamOverlayBitmap: Bitmap?,
     prediction: String,
     confidence: Float,
+    bodyPart: String = "Brain",
+    scanType: String = "MRI",
     psnr: Double? = null,
     ssim: Double? = null,
     userRole: String = "Doctor",
     reportId: String,
     patientName: String,
+    patientAge: String = "Not specified",
+    patientGender: String = "Not specified",
     userId: String,
     predictionTimeMs: Long,
     modelVersion: String,
@@ -1109,9 +1285,6 @@ private fun saveAnalysisToFirebase(
     onSuccess: () -> Unit
 ) {
     val firestore = FirebaseFirestore.getInstance()
-
-    val timestamp = System.currentTimeMillis()
-    val uniqueFileName = "${timestamp}_${userId}.jpg"
     val formattedDateTime = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
 
     val (severity, _, _, affectedRegion) = when (prediction.trim().lowercase()) {
@@ -1119,29 +1292,41 @@ private fun saveAnalysisToFirebase(
         "glioma" -> Tuple4("High", "", "", "Cerebral Cortex / Glial Cells")
         "meningioma" -> Tuple4("Moderate", "", "", "Meningeal Membranes")
         "pituitary" -> Tuple4("Moderate", "", "", "Sella Turcica / Pituitary Gland")
-        else -> Tuple4("Moderate", "", "", "Cerebral Region")
+        else -> if (bodyPart.equals("Chest", true)) {
+            Tuple4(if (prediction.contains("pneumonia", true)) "Moderate to High" else "Low", "", "", "Thoracic Cavity")
+        } else if (bodyPart.equals("Bone", true)) {
+            Tuple4(if (prediction.contains("fracture", true)) "High" else "Low", "", "", "Skeletal Framework")
+        } else {
+            Tuple4("Informational", "", "", "$bodyPart Anatomical Region")
+        }
     }
 
-    val specialist = when (prediction.trim().lowercase()) {
-        "no tumor", "normal", "no brain tumor detected." -> "General Neurologist / Radiologist"
-        "glioma" -> "Neurosurgeon & Neuro-Oncologist"
-        "meningioma" -> "Neurosurgeon"
-        "pituitary" -> "Endocrinologist & Neurosurgeon"
-        else -> "Neurologist"
+    val specialist = when {
+        bodyPart.equals("Chest", true) -> "Pulmonologist"
+        bodyPart.equals("Bone", true) -> "Orthopedist"
+        prediction.trim().lowercase() == "glioma" -> "Neurosurgeon & Neuro-Oncologist"
+        prediction.trim().lowercase() == "meningioma" -> "Neurosurgeon"
+        prediction.trim().lowercase() == "pituitary" -> "Endocrinologist & Neurosurgeon"
+        else -> "General Neurologist / Radiologist"
     }
 
-    fun saveFirestoreRecord(imageUrl: String = "", highlightedUrl: String = "") {
+    fun saveFirestoreRecord(imageUrl: String = "", denoisedUrl: String = "", highlightedUrl: String = "") {
+        val primaryUrl = denoisedUrl.ifBlank { imageUrl }
         val record = mapOf(
             "reportId" to reportId,
             "patientName" to patientName,
             "patientId" to userId.take(8),
-            "age" to "45",
-            "gender" to "Male",
+            "age" to patientAge,
+            "gender" to patientGender,
+            "bodyPart" to bodyPart,
+            "scanType" to scanType,
             "dateTime" to formattedDateTime,
             "uploadDateTime" to Timestamp.now(),
-            "mriImageUrl" to imageUrl,
+            "mriImageUrl" to imageUrl.ifBlank { primaryUrl },
             "originalImageUrl" to imageUrl,
-            "highlightedImageUrl" to if (highlightedUrl.isNotBlank()) highlightedUrl else imageUrl,
+            "denoisedImageUrl" to denoisedUrl.ifBlank { null },
+            "highlightedImageUrl" to highlightedUrl.ifBlank { null },
+            "denoisingStatus" to if (denoisedUrl.isNotBlank() || denoisedBitmap != null) "COMPLETED" else "NOT_AVAILABLE",
             "predictionResult" to prediction,
             "tumorType" to prediction,
             "confidenceScore" to confidence.toDouble(),
@@ -1150,8 +1335,8 @@ private fun saveAnalysisToFirebase(
             "modelVersion" to modelVersion,
             "analysisDuration" to "${predictionTimeMs} ms",
             "recommendedSpecialist" to specialist,
-            "recommendations" to if (severity == "High") "Schedule immediate neurosurgical evaluation" else "Routine annual check-up",
-            "hospitalNotes" to "Verified AI Medical Scan Analysis Report",
+            "recommendations" to if (severity == "High") "Schedule immediate specialist evaluation" else "Routine follow-up",
+            "hospitalNotes" to "AI-Assisted Screening Report (Requires Physician Review)",
             "userId" to userId,
             "userRole" to userRole,
             "psnr" to psnr,
@@ -1163,54 +1348,25 @@ private fun saveAnalysisToFirebase(
             patientId = userId,
             patientName = patientName,
             originalImageUrl = imageUrl,
-            processedScanUrl = highlightedUrl,
+            processedScanUrl = denoisedUrl,
+            highlightedScanUrl = highlightedUrl,
             aiAnalysis = prediction,
             confidence = confidence,
-            bodyPart = "Brain",
-            scanType = "MRI",
+            bodyPart = bodyPart,
+            scanType = scanType,
             disease = prediction,
             severity = severity,
             specialistRecommendation = specialist,
-            psnr = psnr ?: 0.0,
-            ssim = ssim ?: 0.0
+            psnr = psnr,
+            ssim = ssim
         )
 
         firestore.collection("mri_reports")
             .document(reportId)
             .set(record)
             .addOnSuccessListener {
-                // Trigger real-time notifications for MRI Upload, AI Analysis, and New Report
-                val notif1 = mapOf(
-                    "id" to java.util.UUID.randomUUID().toString(),
-                    "userId" to userId,
-                    "title" to "MRI Upload Successful",
-                    "message" to "Your brain MRI scan image has been securely uploaded.",
-                    "type" to "MRI Upload Successful",
-                    "timestamp" to com.google.firebase.Timestamp.now(),
-                    "isRead" to false
-                )
-                val notif2 = mapOf(
-                    "id" to java.util.UUID.randomUUID().toString(),
-                    "userId" to userId,
-                    "title" to "AI Analysis Completed",
-                    "message" to "AI analysis completed with result: $prediction (Confidence: ${String.format("%.1f", confidence)}%).",
-                    "type" to "AI Analysis Completed",
-                    "timestamp" to com.google.firebase.Timestamp.now(),
-                    "isRead" to false
-                )
-                val notif3 = mapOf(
-                    "id" to java.util.UUID.randomUUID().toString(),
-                    "userId" to userId,
-                    "title" to "New Report Available",
-                    "message" to "Medical scan report $reportId is now available for review.",
-                    "type" to "New Report Available",
-                    "timestamp" to com.google.firebase.Timestamp.now(),
-                    "isRead" to false
-                )
-                firestore.collection("notifications").document(notif1["id"] as String).set(notif1)
-                firestore.collection("notifications").document(notif2["id"] as String).set(notif2)
-                firestore.collection("notifications").document(notif3["id"] as String).set(notif3)
-
+                NotificationEngine.notifyAnalysisCompleted(userId, reportId, prediction, context)
+                NotificationEngine.notifyReportAvailable(userId, reportId, context)
                 onSuccess()
             }
             .addOnFailureListener {
@@ -1218,19 +1374,45 @@ private fun saveAnalysisToFirebase(
             }
     }
 
+    fun uploadOptionalGradCam(origUrl: String, denUrl: String) {
+        if (gradCamOverlayBitmap != null) {
+            CloudinaryUploader.uploadBitmap(
+                bitmap = gradCamOverlayBitmap,
+                onProgress = {},
+                onSuccess = { camUrl -> saveFirestoreRecord(origUrl, denUrl, camUrl) },
+                onError = { saveFirestoreRecord(origUrl, denUrl, "") }
+            )
+        } else {
+            saveFirestoreRecord(origUrl, denUrl, "")
+        }
+    }
+
+    fun uploadOptionalDenoised(origUrl: String) {
+        if (denoisedBitmap != null) {
+            CloudinaryUploader.uploadBitmap(
+                bitmap = denoisedBitmap,
+                onProgress = {},
+                onSuccess = { denUrl -> uploadOptionalGradCam(origUrl, denUrl) },
+                onError = { uploadOptionalGradCam(origUrl, "") }
+            )
+        } else {
+            uploadOptionalGradCam(origUrl, "")
+        }
+    }
+
     if (mriImageUrl.isNotBlank()) {
         android.util.Log.d("CloudinaryStorage", "Saving report using existing Cloudinary URL: $mriImageUrl")
-        saveFirestoreRecord(mriImageUrl)
-    } else if (bitmap != null) {
-        android.util.Log.d("CloudinaryStorage", "Uploading new scan bitmap to Cloudinary...")
+        uploadOptionalDenoised(mriImageUrl)
+    } else if (originalBitmap != null) {
+        android.util.Log.d("CloudinaryStorage", "Uploading original scan bitmap to Cloudinary...")
         CloudinaryUploader.uploadBitmap(
-            bitmap = bitmap,
+            bitmap = originalBitmap,
             onProgress = {},
-            onSuccess = { secureUrl -> saveFirestoreRecord(secureUrl) },
-            onError = { saveFirestoreRecord("") }
+            onSuccess = { secureUrl -> uploadOptionalDenoised(secureUrl) },
+            onError = { uploadOptionalDenoised("") }
         )
     } else {
-        saveFirestoreRecord("")
+        uploadOptionalDenoised("")
     }
 }
 
