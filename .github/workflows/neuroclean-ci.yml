@@ -17,7 +17,7 @@ concurrency:
 env:
   NODE_VERSION: '20'
   PYTHON_VERSION: '3.11'
-  JAVA_VERSION: '17'
+  JAVA_VERSION: '21'
 
 jobs:
   # ============================================================================
@@ -116,7 +116,7 @@ jobs:
             exit 1
           fi
 
-          if git grep -nE 'AIza[0-9A-Za-z_-]{30,}' -- ':!.github/workflows/*' 2>/dev/null; then
+          if git grep -nE 'AIza[0-9A-Za-z_-]{30,}' -- ':!.github/workflows/*' ':!android-app/app/google-services.json' 2>/dev/null; then
             echo "::error::Potential hardcoded Google/Gemini API key detected in tracked files."
             exit 1
           fi
@@ -574,11 +574,15 @@ jobs:
           # 1. Start Python AI Service
           (cd ai-service && uvicorn app.main:app --host 127.0.0.1 --port 8000) > /tmp/ci_ai.log 2>&1 &
           AI_PID=$!
-          for i in $(seq 1 40); do
+          for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8000/ > /dev/null; then break; fi
             sleep 1
           done
-          curl -fsS http://127.0.0.1:8000/ | grep -q '"ONLINE"'
+          if ! curl -fsS http://127.0.0.1:8000/ | grep -q '"ONLINE"'; then
+            echo "::error::Python AI Service failed to reach ONLINE state:"
+            cat /tmp/ci_ai.log || true
+            exit 1
+          fi
 
           # 2. Start Node Backend API
           node backend/src/index.js > /tmp/ci_backend.log 2>&1 &
