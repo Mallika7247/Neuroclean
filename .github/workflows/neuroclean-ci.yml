@@ -750,9 +750,21 @@ jobs:
           rep = requests.get(f"{BE}/scans/{scan['id']}/file/report", headers=h1, timeout=15)
           record("Fetch persisted HTML clinical report", rep.status_code == 200 and "NeuroClean" in rep.text)
 
-          hist = requests.get(f"{BE}/scans/history", headers=h1, timeout=10).json()
-          stats = requests.get(f"{BE}/scans/stats", headers=h1, timeout=10).json()
-          record("Verify persisted history & stats counts", stats.get("totalScans", 0) >= 1 and len(hist.get("scans", [])) >= 1)
+          hist_resp = requests.get(f"{BE}/scans/history", headers=h1, timeout=10)
+          stats_resp = requests.get(f"{BE}/scans/stats", headers=h1, timeout=10)
+          hist = hist_resp.json() if hist_resp.status_code == 200 else None
+          stats = stats_resp.json() if stats_resp.status_code == 200 else None
+          record(
+              "Verify persisted history & stats counts",
+              hist_resp.status_code == 200
+              and stats_resp.status_code == 200
+              and isinstance(hist, list)
+              and isinstance(stats, dict)
+              and isinstance(stats.get("totalScans"), (int, float))
+              and stats["totalScans"] >= 1
+              and len(hist) >= 1
+              and any(isinstance(s, dict) and s.get("id") == scan.get("id") for s in hist),
+          )
 
           iso = requests.get(f"{BE}/scans/{scan['id']}", headers=h2, timeout=10)
           record("Enforce cross-user scan isolation", iso.status_code in (403, 404))
