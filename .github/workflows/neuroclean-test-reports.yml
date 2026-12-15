@@ -1,0 +1,829 @@
+name: NeuroClean All-4 Tests & Excel Reports
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android-app/**'
+      - 'web-app/**'
+      - 'backend/**'
+      - 'ai-service/**'
+      - '.github/workflows/neuroclean-test-reports.yml'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '20'
+  PYTHON_VERSION: '3.11'
+  JAVA_VERSION: '21'
+
+jobs:
+  # ============================================================================
+  # TEST 1: ANDROID UNIT TESTS -> EXCEL REPORT
+  # ============================================================================
+  test-1-android:
+    name: Test 1 - Android Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Java ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+
+      - name: Set up Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }} for Excel Export
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install openpyxl
+        run: python -m pip install --quiet openpyxl
+
+      - name: Run Android JVM Unit Tests
+        id: run_tests
+        shell: bash
+        working-directory: android-app
+        run: |
+          set -euo pipefail
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+          mkdir -p ../test-reports
+          status=0
+          ./gradlew testDebugUnitTest \
+            --tests "com.example.neuroclean.LocalizationAndValidatorUnitTest" \
+            --tests "com.example.neuroclean.LocalScanStoreUnitTest" \
+            --tests "com.example.neuroclean.ExampleUnitTest" \
+            --no-daemon --stacktrace || status=$?
+          echo "test_exit=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Generate Android Excel Test Report
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p test-reports
+          python - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          from datetime import datetime, timezone
+          from openpyxl import Workbook
+          from openpyxl.styles import Font, PatternFill, Alignment
+
+          wb = Workbook()
+          ws = wb.active
+          ws.title = "Android Tests"
+
+          headers = ["Suite", "Test Case", "Status", "Duration (s)", "Details", "Executed At (UTC)"]
+          ws.append(headers)
+          header_fill = PatternFill("solid", fgColor="1E40AF")
+          for col_idx in range(1, len(headers) + 1):
+              c = ws.cell(row=1, column=col_idx)
+              c.font = Font(bold=True, color="FFFFFF")
+              c.fill = header_fill
+              c.alignment = Alignment(horizontal="center", vertical="center")
+
+          now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+          xml_files = sorted(glob.glob("android-app/app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          passed = failed = skipped = 0
+
+          if not xml_files:
+              ws.append(["Gradle Unit Test Runner", "Execution", "FAIL", 0.0, "No JUnit XML test reports were generated.", now_utc])
+              failed = 1
+          else:
+              for xf in xml_files:
+                  root = ET.parse(xf).getroot()
+                  suite_name = root.attrib.get("name", os.path.basename(xf))
+                  for tc in root.findall("testcase"):
+                      tc_name = tc.attrib.get("name", "unknown")
+                      tc_time = float(tc.attrib.get("time", 0.0))
+                      failure = tc.find("failure")
+                      error = tc.find("error")
+                      skip = tc.find("skipped")
+                      if failure is not None:
+                          status = "FAIL"
+                          detail = (failure.attrib.get("message") or failure.text or "Assertion failure")[:500]
+                          failed += 1
+                      elif error is not None:
+                          status = "FAIL"
+                          detail = (error.attrib.get("message") or error.text or "Test error")[:500]
+                          failed += 1
+                      elif skip is not None:
+                          status = "SKIPPED"
+                          detail = (skip.attrib.get("message") or "Skipped")[:500]
+                          skipped += 1
+                      else:
+                          status = "PASS"
+                          detail = "Passed"
+                          passed += 1
+                      ws.append([suite_name, tc_name, status, tc_time, detail, now_utc])
+
+          pass_fill = PatternFill("solid", fgColor="DCFCE7")
+          fail_fill = PatternFill("solid", fgColor="FEE2E2")
+          skip_fill = PatternFill("solid", fgColor="FEF3C7")
+          for row in range(2, ws.max_row + 1):
+              val = ws.cell(row=row, column=3).value
+              fill = pass_fill if val == "PASS" else (skip_fill if val == "SKIPPED" else fail_fill)
+              ws.cell(row=row, column=3).fill = fill
+              ws.cell(row=row, column=3).font = Font(bold=True)
+
+          ws.append([])
+          ws.append(["SUMMARY", f"Total={passed + failed + skipped}", f"PASS={passed} | FAIL={failed} | SKIP={skipped}", "", "", now_utc])
+
+          for col in ws.columns:
+              max_len = max((len(str(cell.value or "")) for cell in col), default=10)
+              ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 65)
+
+          wb.save("test-reports/android-test-report.xlsx")
+          print(f"Saved test-reports/android-test-report.xlsx (PASS={passed}, FAIL={failed}, SKIP={skipped})")
+          PY
+
+      - name: Upload Android Excel Report Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-excel-report
+          path: test-reports/android-test-report.xlsx
+          retention-days: 30
+          if-no-files-found: error
+
+  # ============================================================================
+  # TEST 2: WEB APP TYPE-CHECK & BUILD TESTS -> EXCEL REPORT
+  # ============================================================================
+  test-2-web:
+    name: Test 2 - Web App Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }} for Excel Export
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Dependencies
+        run: |
+          npm ci
+          python -m pip install --quiet openpyxl
+
+      - name: Run Web Checks & Record Results
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-reports
+          python - <<'PY'
+          import os, subprocess, time
+          from datetime import datetime, timezone
+          from openpyxl import Workbook
+          from openpyxl.styles import Font, PatternFill, Alignment
+
+          results = []
+          overall_ok = True
+
+          def run_case(suite, name, cmd):
+              global overall_ok
+              t0 = time.perf_counter()
+              proc = subprocess.run(cmd, capture_output=True, text=True)
+              dt = round(time.perf_counter() - t0, 2)
+              ok = proc.returncode == 0
+              if not ok:
+                  overall_ok = False
+              detail = (proc.stdout + "\n" + proc.stderr).strip().splitlines()
+              summary = " | ".join(detail[-4:])[:500] if detail else ("Passed" if ok else f"Exit {proc.returncode}")
+              results.append((suite, name, "PASS" if ok else "FAIL", dt, summary))
+
+          run_case("Web TypeScript", "tsc --noEmit", ["npm", "exec", "--workspace=web-app", "--", "tsc", "--noEmit"])
+          run_case("Web Vite Build", "npm run build:web", ["npm", "run", "build:web"])
+
+          t0 = time.perf_counter()
+          idx_ok = os.path.isfile("web-app/dist/index.html") and os.path.getsize("web-app/dist/index.html") > 0
+          assets_ok = os.path.isdir("web-app/dist/assets") and len(os.listdir("web-app/dist/assets")) > 0
+          bundle_ok = idx_ok and assets_ok
+          if not bundle_ok:
+              overall_ok = False
+          results.append((
+              "Web Bundle Verification",
+              "Verify dist/index.html and dist/assets",
+              "PASS" if bundle_ok else "FAIL",
+              round(time.perf_counter() - t0, 4),
+              f"index.html={idx_ok}, assets_dir={assets_ok}"
+          ))
+
+          wb = Workbook()
+          ws = wb.active
+          ws.title = "Web Tests"
+          headers = ["Suite", "Test Case", "Status", "Duration (s)", "Details", "Executed At (UTC)"]
+          ws.append(headers)
+          header_fill = PatternFill("solid", fgColor="1E40AF")
+          for col_idx in range(1, len(headers) + 1):
+              c = ws.cell(row=1, column=col_idx)
+              c.font = Font(bold=True, color="FFFFFF")
+              c.fill = header_fill
+              c.alignment = Alignment(horizontal="center", vertical="center")
+
+          now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+          passed = sum(1 for r in results if r[2] == "PASS")
+          failed = len(results) - passed
+          pass_fill = PatternFill("solid", fgColor="DCFCE7")
+          fail_fill = PatternFill("solid", fgColor="FEE2E2")
+
+          for suite, name, status, dt, detail in results:
+              ws.append([suite, name, status, dt, detail, now_utc])
+              cell = ws.cell(row=ws.max_row, column=3)
+              cell.fill = pass_fill if status == "PASS" else fail_fill
+              cell.font = Font(bold=True)
+
+          ws.append([])
+          ws.append(["SUMMARY", f"Total={len(results)}", f"PASS={passed} | FAIL={failed}", "", "", now_utc])
+
+          for col in ws.columns:
+              max_len = max((len(str(cell.value or "")) for cell in col), default=10)
+              ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 65)
+
+          wb.save("test-reports/web-test-report.xlsx")
+          print(f"Saved test-reports/web-test-report.xlsx (PASS={passed}, FAIL={failed})")
+          if not overall_ok:
+              raise SystemExit(1)
+          PY
+
+      - name: Upload Web Excel Report Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-test-excel-report
+          path: test-reports/web-test-report.xlsx
+          retention-days: 30
+          if-no-files-found: error
+
+  # ============================================================================
+  # TEST 3: BACKEND API & SYNC TESTS -> EXCEL REPORT
+  # ============================================================================
+  test-3-backend:
+    name: Test 3 - Backend API Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }} for Excel Export
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Dependencies
+        run: |
+          npm ci
+          python -m pip install --quiet openpyxl requests
+
+      - name: Run Backend Tests & Export Excel Report
+        shell: bash
+        env:
+          PORT: '5000'
+          JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-ephemeral-backend-secret' }}
+        run: |
+          set -euo pipefail
+          mkdir -p test-reports
+
+          cleanup() {
+            kill "${BE_PID:-}" 2>/dev/null || true
+            rm -f backend/database/neuroclean.json
+          }
+          trap cleanup EXIT
+
+          npm run start --workspace=backend > /tmp/backend_test.log 2>&1 &
+          BE_PID=$!
+          export BE_READY=false
+          for i in $(seq 1 30); do
+            if ! kill -0 "$BE_PID" 2>/dev/null; then
+              break
+            fi
+            if curl -sf http://127.0.0.1:5000/api/health > /dev/null 2>&1; then
+              export BE_READY=true
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$BE_READY" != "true" ]; then
+            echo "::error::Backend failed to become ready on port 5000:"
+            cat /tmp/backend_test.log || true
+          fi
+
+          python - <<'PY'
+          import glob, io, json, os, subprocess, time, requests
+          from datetime import datetime, timezone
+          from openpyxl import Workbook
+          from openpyxl.styles import Font, PatternFill, Alignment
+
+          BE = "http://127.0.0.1:5000/api"
+          results = []
+          overall_ok = True
+
+          def run_case(suite, name, fn):
+              global overall_ok
+              t0 = time.perf_counter()
+              try:
+                  detail = fn() or "Passed"
+                  results.append((suite, name, "PASS", round(time.perf_counter() - t0, 3), str(detail)[:500]))
+              except Exception as exc:
+                  overall_ok = False
+                  results.append((suite, name, "FAIL", round(time.perf_counter() - t0, 3), str(exc)[:500]))
+
+          def check_js_syntax():
+              files = sorted(glob.glob("backend/src/**/*.js", recursive=True))
+              for f in files:
+                  subprocess.run(["node", "--check", f], check=True)
+              return f"Checked {len(files)} JS source files"
+
+          run_case("Syntax Check", "node --check backend/src/**/*.js", check_js_syntax)
+
+          if os.environ.get("BE_READY") != "true":
+              overall_ok = False
+              results.append(("Startup", "Backend server port 5000", "FAIL", 0.0, "Backend process exited or failed to respond on /api/health"))
+          else:
+              def check_health():
+                  r = requests.get(f"{BE}/health", timeout=10)
+                  assert r.status_code == 200 and r.json().get("status") == "ONLINE", f"HTTP {r.status_code}: {r.text}"
+                  return "status=ONLINE"
+
+              run_case("Health", "GET /api/health", check_health)
+
+              token_holder = {}
+              email = "ci_excel_backend@example.com"
+              password = "StrongPassword123!"
+
+              def reg_user():
+                  r = requests.post(f"{BE}/auth/register", json={"name": "CI Excel User", "email": email, "password": password}, timeout=10)
+                  assert r.status_code == 201 and r.json().get("token"), r.text
+                  token_holder["token"] = r.json()["token"]
+                  return "User registered"
+
+              run_case("Auth", "POST /api/auth/register", reg_user)
+
+              def auth_hdrs():
+                  return {"Authorization": f"Bearer {token_holder['token']}"}
+
+              def login_user():
+                  r = requests.post(f"{BE}/auth/login", json={"email": email, "password": password}, timeout=10)
+                  assert r.status_code == 200 and r.json().get("token"), r.text
+                  return "Login verified"
+
+              run_case("Auth", "POST /api/auth/login", login_user)
+
+              def test_sync_noise():
+                  r = requests.post(
+                      f"{BE}/scans/sync",
+                      headers=auth_hdrs(),
+                      data={
+                          "reportId": "rep_ci_sync_1",
+                          "scanType": "MRI",
+                          "bodyPart": "Brain",
+                          "predictionResult": "Uncertain Brain MRI Finding (Clinical Review Required)",
+                          "confidence": "48.06",
+                          "severity": "Review Required",
+                          "psnr": "28.4",
+                          "ssim": "0.89",
+                          "noiseLevel": "Heavy Noise",
+                          "inputNoiseSigma": "18.2",
+                          "outputNoiseSigma": "1.9",
+                          "noiseReductionPercent": "89.6",
+                          "edgePreservationRatio": "0.72",
+                      },
+                      timeout=15,
+                  )
+                  assert r.status_code in (200, 201), r.text
+                  j = r.json()
+                  assert j.get("noiseLevel") == "Heavy Noise", j
+                  assert j.get("inputNoiseSigma") == 18.2, j
+                  assert j.get("outputNoiseSigma") == 1.9, j
+                  assert j.get("noiseReductionPercent") == 89.6, j
+                  assert j.get("edgePreservationRatio") == 0.72, j
+                  return "Synced 5 noise metrics cleanly"
+
+              run_case("Scan Sync", "POST /api/scans/sync with noise metrics", test_sync_noise)
+
+              def test_history_stats():
+                  st = requests.get(f"{BE}/scans/stats", headers=auth_hdrs(), timeout=10)
+                  hist = requests.get(f"{BE}/scans/history", headers=auth_hdrs(), timeout=10)
+                  assert st.status_code == 200 and hist.status_code == 200
+                  assert st.json().get("totalScans", 0) >= 1 and len(hist.json()) >= 1
+                  return f"totalScans={st.json()['totalScans']}"
+
+              run_case("Scan Persistence", "GET /api/scans/stats & /scans/history", test_history_stats)
+
+              def test_cleanup():
+                  r = requests.delete(f"{BE}/auth/account", headers=auth_hdrs(), json={"password": password}, timeout=10)
+                  assert r.status_code == 200, r.text
+                  return "Account cleanup succeeded"
+
+              run_case("Cleanup", "DELETE /api/auth/account", test_cleanup)
+
+          wb = Workbook()
+          ws = wb.active
+          ws.title = "Backend Tests"
+          headers = ["Suite", "Test Case", "Status", "Duration (s)", "Details", "Executed At (UTC)"]
+          ws.append(headers)
+          header_fill = PatternFill("solid", fgColor="1E40AF")
+          for col_idx in range(1, len(headers) + 1):
+              c = ws.cell(row=1, column=col_idx)
+              c.font = Font(bold=True, color="FFFFFF")
+              c.fill = header_fill
+              c.alignment = Alignment(horizontal="center", vertical="center")
+
+          now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+          passed = sum(1 for r in results if r[2] == "PASS")
+          failed = len(results) - passed
+          pass_fill = PatternFill("solid", fgColor="DCFCE7")
+          fail_fill = PatternFill("solid", fgColor="FEE2E2")
+
+          for suite, name, status, dt, detail in results:
+              ws.append([suite, name, status, dt, detail, now_utc])
+              cell = ws.cell(row=ws.max_row, column=3)
+              cell.fill = pass_fill if status == "PASS" else fail_fill
+              cell.font = Font(bold=True)
+
+          ws.append([])
+          ws.append(["SUMMARY", f"Total={len(results)}", f"PASS={passed} | FAIL={failed}", "", "", now_utc])
+
+          for col in ws.columns:
+              max_len = max((len(str(cell.value or "")) for cell in col), default=10)
+              ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 65)
+
+          wb.save("test-reports/backend-test-report.xlsx")
+          print(f"Saved test-reports/backend-test-report.xlsx (PASS={passed}, FAIL={failed})")
+          if not overall_ok:
+              raise SystemExit(1)
+          PY
+
+      - name: Upload Backend Excel Report Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-excel-report
+          path: test-reports/backend-test-report.xlsx
+          retention-days: 30
+          if-no-files-found: error
+
+  # ============================================================================
+  # TEST 4: PYTHON AI SERVICE TESTS -> EXCEL REPORT
+  # ============================================================================
+  test-4-ai-service:
+    name: Test 4 - AI Service Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: ai-service/requirements.txt
+
+      - name: Install AI Service & Excel Dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -r ai-service/requirements.txt openpyxl
+
+      - name: Run AI Service Tests & Export Excel Report
+        shell: bash
+        env:
+          AI_SERVICE_HOST: '127.0.0.1'
+          AI_SERVICE_PORT: '8000'
+        run: |
+          set -euo pipefail
+          mkdir -p test-reports
+
+          cleanup() {
+            kill "${AI_PID:-}" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          (cd ai-service && uvicorn app.main:app --host 127.0.0.1 --port 8000) > /tmp/ai_test.log 2>&1 &
+          AI_PID=$!
+          export AI_READY=false
+          for i in $(seq 1 90); do
+            if ! kill -0 "$AI_PID" 2>/dev/null; then
+              break
+            fi
+            if curl -sf http://127.0.0.1:8000/ > /dev/null 2>&1; then
+              export AI_READY=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$AI_READY" != "true" ]; then
+            echo "::error::AI Service failed to become ready on port 8000:"
+            cat /tmp/ai_test.log || true
+          fi
+
+          python - <<'PY'
+          import base64, io, os, subprocess, time, requests
+          import numpy as np
+          from datetime import datetime, timezone
+          from PIL import Image, ImageDraw
+          from openpyxl import Workbook
+          from openpyxl.styles import Font, PatternFill, Alignment
+
+          AI_URL = "http://127.0.0.1:8000"
+          results = []
+          overall_ok = True
+
+          def run_case(suite, name, fn):
+              global overall_ok
+              t0 = time.perf_counter()
+              try:
+                  detail = fn() or "Passed"
+                  results.append((suite, name, "PASS", round(time.perf_counter() - t0, 3), str(detail)[:500]))
+              except Exception as exc:
+                  overall_ok = False
+                  results.append((suite, name, "FAIL", round(time.perf_counter() - t0, 3), str(exc)[:500]))
+
+          def check_py_compile():
+              subprocess.run(
+                  ["python", "-m", "compileall", "-q", "ai-service/app", "ai-service/models", "ai-service/preprocessing", "ai-service/postprocessing", "ai-service/config.py", "ai-service/server.py", "ai-service/validate_models.py"],
+                  check=True
+              )
+              return "Compiled all AI service Python modules"
+
+          run_case("Syntax Check", "python -m compileall ai-service", check_py_compile)
+
+          if os.environ.get("AI_READY") != "true":
+              overall_ok = False
+              results.append(("Startup", "AI service port 8000", "FAIL", 0.0, "Uvicorn AI Service exited or failed to respond on / within 90s"))
+          else:
+              def check_health():
+                  r = requests.get(f"{AI_URL}/", timeout=10)
+                  assert r.status_code == 200, r.text
+                  j = r.json()
+                  assert j.get("status") == "ONLINE" and all(j.get("models", {}).values()), j
+                  return f"5/5 models loaded: {j['models']}"
+
+              run_case("Model Health", "GET / all 5 TFLite models loaded", check_health)
+
+              def check_corrupt():
+                  r = requests.post(f"{AI_URL}/predict", files={"image": ("corrupt.jpg", io.BytesIO(b"bad"), "image/jpeg")}, timeout=15)
+                  j = r.json()
+                  assert r.status_code == 200 and j.get("isValidMedicalScan") is False, j
+                  return j.get("validationReason", "Rejected")
+
+              run_case("Validation", "Reject corrupted image bytes", check_corrupt)
+
+              def check_blank():
+                  b = io.BytesIO()
+                  Image.new("RGB", (256, 256), (255, 255, 255)).save(b, format="PNG")
+                  b.seek(0)
+                  r = requests.post(f"{AI_URL}/predict", files={"image": ("blank.png", b, "image/png")}, timeout=20)
+                  j = r.json()
+                  assert r.status_code == 200 and j.get("isValidMedicalScan") is False, j
+                  return j.get("validationReason", "Rejected")
+
+              run_case("Validation", "Reject blank non-medical image", check_blank)
+
+              def check_noisy_mri_denoising():
+                  xx, yy = np.meshgrid(np.linspace(-1.0, 1.0, 256), np.linspace(-1.0, 1.0, 256))
+                  rr = np.sqrt(xx**2 + yy**2)
+                  gray = np.zeros((256, 256), dtype=np.float32)
+                  gray[(rr < 0.78) & (rr > 0.70)] = 215
+                  gray[rr <= 0.70] = 105 + 22 * np.cos(yy[rr <= 0.70] * 9)
+                  gray = np.clip(gray + np.random.default_rng(99).normal(0, 25, gray.shape), 0, 255).astype(np.uint8)
+                  buf = io.BytesIO()
+                  Image.fromarray(np.stack([gray, gray, gray], axis=-1)).save(buf, format="PNG")
+                  buf.seek(0)
+
+                  r = requests.post(f"{AI_URL}/predict", data={"scanType": "MRI", "bodyPart": "Brain"}, files={"image": ("noisy_mri.png", buf, "image/png")}, timeout=60)
+                  assert r.status_code == 200, r.text
+                  j = r.json()
+                  assert j.get("denoisingStatus") == "COMPLETED", j
+                  assert j.get("noiseLevel") in ("Moderate Noise", "Heavy Noise"), j
+                  assert j.get("inputNoiseSigma") is not None and j.get("outputNoiseSigma") is not None, j
+                  assert j.get("outputNoiseSigma") < j.get("inputNoiseSigma"), j
+                  assert isinstance(j.get("psnr"), (int, float)) and isinstance(j.get("ssim"), (int, float)), j
+                  b64_payload = j["denoisedImage"].split(",", 1)[1]
+                  den_img = Image.open(io.BytesIO(base64.b64decode(b64_payload, validate=True)))
+                  assert den_img.size == (256, 256)
+                  return f"Noise: {j['noiseLevel']} ({j['inputNoiseSigma']}->{j['outputNoiseSigma']}), PSNR={j['psnr']}, SSIM={j['ssim']}"
+
+              run_case("Denoising & Noise", "Noisy Brain MRI denoising + noise metrics", check_noisy_mri_denoising)
+
+              def check_uncertain_phantom():
+                  ph = Image.new("RGB", (256, 256), (12, 12, 12))
+                  d = ImageDraw.Draw(ph)
+                  d.ellipse((38, 26, 218, 230), fill=(110, 110, 110), outline=(195, 195, 195), width=6)
+                  d.ellipse((78, 72, 178, 184), fill=(72, 72, 72))
+                  d.ellipse((134, 86, 174, 128), fill=(215, 215, 215))
+                  buf = io.BytesIO()
+                  ph.save(buf, format="PNG")
+                  buf.seek(0)
+                  r = requests.post(f"{AI_URL}/predict", data={"scanType": "MRI", "bodyPart": "Brain"}, files={"image": ("phantom.png", buf, "image/png")}, timeout=60)
+                  assert r.status_code == 200, r.text
+                  j = r.json()
+                  assert "uncertain" in (j.get("diseaseName") or "").lower(), j
+                  return f"diseaseName={j.get('diseaseName')}, conf={j.get('confidence')}%"
+
+              run_case("Tumour Guard", "Ambiguous Brain lesion phantom flagged Uncertain", check_uncertain_phantom)
+
+          wb = Workbook()
+          ws = wb.active
+          ws.title = "AI Service Tests"
+          headers = ["Suite", "Test Case", "Status", "Duration (s)", "Details", "Executed At (UTC)"]
+          ws.append(headers)
+          header_fill = PatternFill("solid", fgColor="1E40AF")
+          for col_idx in range(1, len(headers) + 1):
+              c = ws.cell(row=1, column=col_idx)
+              c.font = Font(bold=True, color="FFFFFF")
+              c.fill = header_fill
+              c.alignment = Alignment(horizontal="center", vertical="center")
+
+          now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+          passed = sum(1 for r in results if r[2] == "PASS")
+          failed = len(results) - passed
+          pass_fill = PatternFill("solid", fgColor="DCFCE7")
+          fail_fill = PatternFill("solid", fgColor="FEE2E2")
+
+          for suite, name, status, dt, detail in results:
+              ws.append([suite, name, status, dt, detail, now_utc])
+              cell = ws.cell(row=ws.max_row, column=3)
+              cell.fill = pass_fill if status == "PASS" else fail_fill
+              cell.font = Font(bold=True)
+
+          ws.append([])
+          ws.append(["SUMMARY", f"Total={len(results)}", f"PASS={passed} | FAIL={failed}", "", "", now_utc])
+
+          for col in ws.columns:
+              max_len = max((len(str(cell.value or "")) for cell in col), default=10)
+              ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 65)
+
+          wb.save("test-reports/ai-service-test-report.xlsx")
+          print(f"Saved test-reports/ai-service-test-report.xlsx (PASS={passed}, FAIL={failed})")
+          if not overall_ok:
+              raise SystemExit(1)
+          PY
+
+      - name: Upload AI Service Excel Report Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-service-test-excel-report
+          path: test-reports/ai-service-test-report.xlsx
+          retention-days: 30
+          if-no-files-found: error
+
+  # ============================================================================
+  # CONSOLIDATED EXCEL ARTIFACT BUNDLE (ALL 4 TEST REPORTS + COMBINED WORKBOOK)
+  # ============================================================================
+  consolidated-excel-reports:
+    name: Bundle All 4 Test Excel Reports
+    needs:
+      - test-1-android
+      - test-2-web
+      - test-3-backend
+      - test-4-ai-service
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install openpyxl
+        run: python -m pip install --quiet openpyxl
+
+      - name: Download All 4 Individual Excel Reports
+        uses: actions/download-artifact@v4
+        with:
+          path: collected-reports
+
+      - name: Combine Into Master Workbook & Organize Bundle
+        shell: bash
+        run: |
+          mkdir -p all-excel-reports
+          python - <<'PY'
+          import glob, os, shutil
+          from openpyxl import Workbook, load_workbook
+          from openpyxl.styles import Font, PatternFill, Alignment
+
+          report_specs = [
+              ("1_Android_Tests", "collected-reports/android-test-excel-report/android-test-report.xlsx"),
+              ("2_Web_Tests", "collected-reports/web-test-excel-report/web-test-report.xlsx"),
+              ("3_Backend_Tests", "collected-reports/backend-test-excel-report/backend-test-report.xlsx"),
+              ("4_AI_Service_Tests", "collected-reports/ai-service-test-excel-report/ai-service-test-report.xlsx"),
+          ]
+
+          master = Workbook()
+          summary = master.active
+          summary.title = "Summary"
+          summary.append(["Component", "Report File", "Passed", "Failed", "Skipped", "Status"])
+          header_fill = PatternFill("solid", fgColor="0F766E")
+          for col_idx in range(1, 7):
+              c = summary.cell(row=1, column=col_idx)
+              c.font = Font(bold=True, color="FFFFFF")
+              c.fill = header_fill
+              c.alignment = Alignment(horizontal="center", vertical="center")
+
+          for sheet_name, src_path in report_specs:
+              if not os.path.isfile(src_path):
+                  summary.append([sheet_name, os.path.basename(src_path), 0, 1, 0, "MISSING"])
+                  continue
+
+              shutil.copy2(src_path, os.path.join("all-excel-reports", os.path.basename(src_path)))
+              src_wb = load_workbook(src_path)
+              src_ws = src_wb.active
+              dst_ws = master.create_sheet(title=sheet_name)
+
+              p = f = s = 0
+              for r_idx, row in enumerate(src_ws.iter_rows(values_only=False), start=1):
+                  vals = [cell.value for cell in row]
+                  dst_ws.append(vals)
+                  if r_idx == 1:
+                      for c_idx in range(1, len(vals) + 1):
+                          dc = dst_ws.cell(row=1, column=c_idx)
+                          dc.font = Font(bold=True, color="FFFFFF")
+                          dc.fill = PatternFill("solid", fgColor="1E40AF")
+                  elif len(vals) >= 3 and vals[0] != "SUMMARY":
+                      st = vals[2]
+                      if st == "PASS":
+                          p += 1
+                      elif st == "FAIL":
+                          f += 1
+                      elif st == "SKIPPED":
+                          s += 1
+
+              for col in dst_ws.columns:
+                  max_len = max((len(str(cell.value or "")) for cell in col), default=10)
+                  dst_ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 65)
+
+              job_status = "PASS" if (f == 0 and p > 0) else "FAIL"
+              summary.append([sheet_name, os.path.basename(src_path), p, f, s, job_status])
+
+          for col in summary.columns:
+              max_len = max((len(str(cell.value or "")) for cell in col), default=10)
+              summary.column_dimensions[col[0].column_letter].width = min(max_len + 4, 50)
+
+          master_path = "all-excel-reports/neuroclean-all-4-test-reports.xlsx"
+          master.save(master_path)
+          print("Generated master workbook and copied individual Excel reports:", os.listdir("all-excel-reports"))
+          PY
+
+      - name: Upload All 4 Test Excel Reports Bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: neuroclean-all-test-excel-reports
+          path: all-excel-reports/*.xlsx
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Enforce Overall Workflow Status
+        shell: bash
+        run: |
+          for res in \
+            "${{ needs.test-1-android.result }}" \
+            "${{ needs.test-2-web.result }}" \
+            "${{ needs.test-3-backend.result }}" \
+            "${{ needs.test-4-ai-service.result }}"; do
+            if [ "$res" != "success" ]; then
+              echo "::error::One or more test suites failed ($res)."
+              exit 1
+            fi
+          done
