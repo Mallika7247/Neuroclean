@@ -1,4 +1,4 @@
-import { ScanRecord, User, UserPreferences, NotificationItem } from '../types';
+import { ScanRecord, User, UserPreferences, NotificationItem, ScanStats, FeedbackItem } from '../types';
 
 const API_BASE = (import.meta as any).env?.VITE_API_URL || 'http://localhost:5000/api';
 
@@ -196,13 +196,21 @@ export async function deleteNotification(id: string): Promise<void> {
   });
 }
 
-export async function fetchScanStats(): Promise<{ totalScans: number; mriScans: number; xrayScans: number }> {
+export async function fetchScanStats(): Promise<ScanStats> {
   const res = await fetch(`${API_BASE}/scans/stats`, {
     headers: getAuthHeaders()
   });
 
   if (!res.ok) {
-    return { totalScans: 0, mriScans: 0, xrayScans: 0 };
+    return {
+      totalScans: 0,
+      totalReports: 0,
+      completedScans: 0,
+      failedScans: 0,
+      mriScans: 0,
+      xrayScans: 0,
+      tumourCounts: { glioma: 0, meningioma: 0, pituitary: 0, noTumor: 0 }
+    };
   }
 
   return await res.json();
@@ -236,16 +244,24 @@ export async function fetchScanById(scanId: string): Promise<ScanRecord> {
   return normalizeScanRecord(rawScan);
 }
 
-export async function uploadScanFile(file: File, scanType: string, bodyPart: string): Promise<ScanRecord> {
+export async function uploadScanFile(
+  file: File,
+  scanType: string,
+  bodyPart: string,
+  clientRequestId?: string
+): Promise<ScanRecord> {
+  const requestKey = clientRequestId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const formData = new FormData();
   formData.append('image', file);
   formData.append('scanType', scanType);
   formData.append('bodyPart', bodyPart);
+  formData.append('clientRequestId', requestKey);
 
   const token = getAuthToken();
   const res = await fetch(`${API_BASE}/scans/upload`, {
     method: 'POST',
     headers: {
+      'Idempotency-Key': requestKey,
       ...(token ? { Authorization: `Bearer ${token}` } : {})
     },
     body: formData
@@ -253,7 +269,11 @@ export async function uploadScanFile(file: File, scanType: string, bodyPart: str
 
   const data = await res.json();
   if (!res.ok) {
-    throw new Error(data.error || 'please upload valid image');
+    const err = new Error(data.error || 'please upload valid image') as Error & { persistedFailedScan?: ScanRecord };
+    if (data.scan) {
+      err.persistedFailedScan = normalizeScanRecord(data.scan);
+    }
+    throw err;
   }
 
   return normalizeScanRecord(data);
@@ -313,17 +333,75 @@ function normalizeScanRecord(raw: any): ScanRecord {
     hasTumourHighlight: Boolean(raw.highlightedImageUrl),
     highlightedImageUrl: raw.highlightedImageUrl ? `${API_BASE}/scans/${raw.id}/file/highlighted?token=${token}` : null,
     heatmapImageUrl: raw.heatmapImageUrl ? `${API_BASE}/scans/${raw.id}/file/heatmap?token=${token}` : null,
-    reportUrl: `${API_BASE}/scans/${raw.id}/file/report?token=${token}`,
+    reportUrl: raw.reportUrl ? `${API_BASE}/scans/${raw.id}/file/report?token=${token}` : undefined,
     processingStatus: raw.processingStatus || 'COMPLETED',
+    errorMessage: raw.errorMessage || null,
     notes: raw.notes || ''
   };
+}
+
+export async function downloadScanFileWithAuth(
+  scanId: string,
+  fileType: 'original' | 'denoised' | 'highlighted' | 'heatmap' | 'report',
+  filename: string
+): Promise<void> {
+  const query = fileType === 'report' ? '?download=1' : '';
+  const res = await fetch(`${API_BASE}/scans/${scanId}/file/${fileType}${query}`, {
+    headers: getAuthHeaders()
+  });
+  if (!res.ok) {
+    let errText = 'Failed to download requested file.';
+    try {
+      const errJson = await res.json();
+      if (errJson.error) errText = errJson.error;
+    } catch (_) {}
+    throw new Error(errText);
+  }
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
+}
+
+export async function fetchFeedback(): Promise<FeedbackItem[]> {
+  const res = await fetch(`${API_BASE}/feedback`, {
+    headers: getAuthHeaders()
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || 'Failed to load feedback history.');
+  }
+  const data = await res.json();
+  return Array.isArray(data.feedback) ? data.feedback : [];
+}
+
+export async function submitFeedback(category: string, rating: number, message: string): Promise<FeedbackItem> {
+  const res = await fetch(`${API_BASE}/feedback`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders()
+    },
+    body: JSON.stringify({ category, rating, message })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to submit feedback.');
+  }
+  return data.feedback;
 }
 
 export async function queryAIAssistant(
   prompt: string,
   history: { sender: string; text: string }[] = [],
-  resultContext?: Record<string, any>
-): Promise<{ category: string; answer: string; reply: string; provider: string; disclaimer: string }> {
+  resultContext?: Record<string, any>,
+  scanId?: string
+): Promise<{ category: string; answer: string; reply: string }> {
   const res = await fetch(`${API_BASE}/ai/assistant`, {
     method: 'POST',
     headers: {
@@ -334,20 +412,23 @@ export async function queryAIAssistant(
       message: prompt,
       prompt: prompt,
       conversationHistory: history,
-      resultContext: resultContext || {}
+      resultContext: resultContext || {},
+      ...(scanId ? { scanId } : {})
     })
   });
 
-  if (!res.ok) {
-    throw new Error('AI Assistant query failed. Please try again.');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.status === 'ERROR') {
+    const rawErr = String(data.reply || data.error || '');
+    const cleanErr = /gemini/i.test(rawErr)
+      ? 'NeuroClean AI Assistant is currently unavailable. Please try again later.'
+      : (rawErr || `NeuroClean AI Assistant unavailable (HTTP ${res.status}).`);
+    throw new Error(cleanErr);
   }
 
-  const data = await res.json();
   return {
-    category: data.category || 'AI Analysis',
+    category: 'NeuroClean AI',
     answer: data.reply || data.answer || '',
-    reply: data.reply || data.answer || '',
-    provider: data.provider || 'Google Gemini',
-    disclaimer: data.disclaimer || 'Clinical Disclaimer: Educational AI support assistant only.'
+    reply: data.reply || data.answer || ''
   };
 }

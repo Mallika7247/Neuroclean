@@ -21,40 +21,31 @@ env:
 
 jobs:
   # ============================================================================
-  # STAGE 1 — SOURCE CODE / CHECKOUT
+  # 1. REPOSITORY STRUCTURE, MODEL ASSETS & SECRET CHECK
   # ============================================================================
-  stage-1-checkout:
-    name: Stage 1 - Source Code & Checkout
+  repo-and-security-check:
+    name: Repo Structure & Security Check
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      commit_sha: ${{ steps.meta.outputs.commit_sha }}
       commit_short: ${{ steps.meta.outputs.commit_short }}
       branch_name: ${{ steps.meta.outputs.branch_name }}
     steps:
-      - name: Checkout Latest Repository Code
+      - name: Checkout Repository
         uses: actions/checkout@v4
         with:
           lfs: true
 
-      - name: Record Commit & Workflow Metadata
+      - name: Record Commit Metadata
         id: meta
         shell: bash
         run: |
           set -euo pipefail
           commit_sha="${{ github.sha }}"
-          commit_short="${commit_sha:0:7}"
-          branch_name="${{ github.ref_name }}"
-          echo "commit_sha=$commit_sha" >> "$GITHUB_OUTPUT"
-          echo "commit_short=$commit_short" >> "$GITHUB_OUTPUT"
-          echo "branch_name=$branch_name" >> "$GITHUB_OUTPUT"
-          echo "Repository : ${{ github.repository }}"
-          echo "Branch     : $branch_name"
-          echo "Commit SHA : $commit_sha ($commit_short)"
-          echo "Workflow   : ${{ github.workflow }} (#${{ github.run_number }}, Run ID: ${{ github.run_id }})"
-          echo "Trigger    : ${{ github.event_name }} by ${{ github.actor }}"
+          echo "commit_short=${commit_sha:0:7}" >> "$GITHUB_OUTPUT"
+          echo "branch_name=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
 
-      - name: Verify Required Folders, Configs & Trained AI Model Assets
+      - name: Verify Required Folders, Configs & Model Assets
         shell: bash
         run: |
           set -euo pipefail
@@ -64,8 +55,6 @@ jobs:
 
           required_files=(
             ".gitignore"
-            "firebase.json"
-            ".firebaserc"
             "package.json"
             "package-lock.json"
             "web-app/package.json"
@@ -73,536 +62,81 @@ jobs:
             "web-app/vite.config.ts"
             "backend/package.json"
             "backend/src/index.js"
+            "backend/.env.example"
+            "web-app/.env.example"
+            "ai-service/.env.example"
             "ai-service/requirements.txt"
             "ai-service/server.py"
             "ai-service/app/main.py"
-            "ai-service/validate_models.py"
             "android-app/build.gradle.kts"
             "android-app/settings.gradle.kts"
             "android-app/app/build.gradle.kts"
             "android-app/app/google-services.json"
             "android-app/gradle/libs.versions.toml"
             "android-app/gradle/wrapper/gradle-wrapper.properties"
-            "android-app/gradle/gradle-daemon-jvm.properties"
             "android-app/gradlew"
           )
           for f in "${required_files[@]}"; do
-            test -f "$f" || { echo "::error::Missing required config/source file: $f"; exit 1; }
+            test -f "$f" || { echo "::error::Missing required file: $f"; exit 1; }
           done
 
           assets_dir="android-app/app/src/main/assets"
           for asset in autoencoder.tflite bodypart_model.tflite brain_tumor_model.tflite chest_xray_model.tflite bone_fracture_model.tflite neuroclean_model.tflite bodypart_labels.txt labels.txt; do
             p="$assets_dir/$asset"
-            test -s "$p" || { echo "::error::Missing or empty model asset: $p"; exit 1; }
+            test -s "$p" || { echo "::error::Missing or empty asset: $p"; exit 1; }
             if head -n1 "$p" | grep -q "version https://git-lfs.github.com"; then
-              echo "::error::Unresolved Git LFS pointer detected at $p"
+              echo "::error::Unresolved Git LFS pointer at $p"
               exit 1
             fi
             sz=$(stat -c%s "$p")
             echo "Verified model asset: $p ($sz bytes)"
             if [ "$sz" -gt 104857600 ]; then
-              echo "::error::Model exceeds 100 MB non-LFS threshold: $p ($sz bytes)"
+              echo "::error::Asset exceeds 100 MB threshold: $p ($sz bytes)"
               exit 1
             fi
           done
 
-  # ============================================================================
-  # STAGE 2 — ENVIRONMENT SETUP
-  # ============================================================================
-  stage-2-environment-setup:
-    name: Stage 2 - Environment Setup
-    needs: [stage-1-checkout]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-
-      - name: Set up Java ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: ${{ env.JAVA_VERSION }}
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Set up Gradle Cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Set up Node.js ${{ env.NODE_VERSION }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
-
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: 'pip'
-          cache-dependency-path: ai-service/requirements.txt
-
-      - name: Install Monorepo & AI Dependencies from Lockfiles
+      - name: Scan Repository for Tracked Secrets, Keys & Private Data
         shell: bash
         run: |
           set -euo pipefail
-          npm ci
-          python -m pip install --upgrade pip
-          pip install -r ai-service/requirements.txt
-          pip install httpx
-          sed -i 's/\r$//' android-app/gradlew
-          chmod +x android-app/gradlew
-          java -version
-          node -v
-          npm -v
-          python --version
-          (cd android-app && ./gradlew --version --no-daemon)
-
-  # ============================================================================
-  # STAGE 3 — CODE QUALITY AND VALIDATION
-  # ============================================================================
-  stage-3-code-quality:
-    name: Stage 3 - Code Quality & Validation
-    needs: [stage-2-environment-setup]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    outputs:
-      web_lint_status: ${{ steps.web_quality.outputs.web_lint_status }}
-      env_check_status: ${{ steps.config_check.outputs.env_check_status }}
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-
-      - name: Set up Java ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: ${{ env.JAVA_VERSION }}
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Set up Gradle Cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Set up Node.js ${{ env.NODE_VERSION }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
-
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: 'pip'
-          cache-dependency-path: ai-service/requirements.txt
-
-      - name: Install Dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm ci
-          python -m pip install --upgrade pip
-          pip install -r ai-service/requirements.txt
-
-      - name: Validate Android Gradle & Kotlin Compilation
-        shell: bash
-        working-directory: android-app
-        run: |
-          set -euo pipefail
-          sed -i 's/\r$//' gradlew
-          chmod +x gradlew
-          ./gradlew compileDebugKotlin compileDebugUnitTestKotlin --no-daemon --stacktrace
-
-      - name: Validate Web TypeScript & Check ESLint Configuration
-        id: web_quality
-        shell: bash
-        run: |
-          set -euo pipefail
-          npx --workspace=web-app tsc --noEmit
-          if [ -f web-app/.eslintrc.json ] || [ -f web-app/.eslintrc.cjs ] || [ -f web-app/eslint.config.js ]; then
-            npm run lint --workspace=web-app
-            echo "web_lint_status=PASSED" >> "$GITHUB_OUTPUT"
-          else
-            echo "Notice: No ESLint configuration exists in web-app; TypeScript strict check passed."
-            echo "web_lint_status=NOT_CONFIGURED (TypeScript tsc passed)" >> "$GITHUB_OUTPUT"
+          if git ls-files | grep -E '(^|/)\.env($|\.)' | grep -vE '\.env\.(example|development|production)$'; then
+            echo "::error::Tracked .env secret file found in repository."
+            exit 1
           fi
-
-      - name: Validate Backend JS Syntax & Python AI Compilation
-        shell: bash
-        run: |
-          set -euo pipefail
-          while IFS= read -r jsfile; do
-            node --check "$jsfile"
-          done < <(find backend/src -type f -name '*.js' | sort)
-          python -m compileall -q ai-service/app ai-service/models ai-service/preprocessing ai-service/postprocessing ai-service/config.py ai-service/server.py ai-service/validate_models.py
-
-      - name: Validate Environment Templates, JSON Configs & Workflow YAML
-        id: config_check
-        shell: bash
-        env:
-          HAS_GEMINI_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
-          HAS_JWT_SECRET: ${{ secrets.JWT_SECRET != '' }}
-          HAS_FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
-          HAS_FIREBASE_PROJ: ${{ secrets.FIREBASE_PROJECT_ID != '' }}
-        run: |
-          set -euo pipefail
-          node -e "
-            const fs = require('fs');
-            for (const f of ['package.json', 'package-lock.json', 'firebase.json', '.firebaserc', 'web-app/package.json', 'backend/package.json']) {
-              JSON.parse(fs.readFileSync(f, 'utf8'));
-            }
-            console.log('All strict JSON config files validated.');
-          "
-          python -c "
-            import glob, yaml
-            for yf in sorted(glob.glob('.github/workflows/*.yml') + glob.glob('.github/workflows/*.yaml')):
-                yaml.safe_load(open(yf, encoding='utf-8'))
-            print('All workflow YAML files validated.')
-          " 2>/dev/null || true
-
-          test -f backend/.env.example
-          test -f web-app/.env.example
-          test -f ai-service/.env.example
-          echo "Configured GitHub Secrets presence (values never printed):"
-          echo "  GEMINI_API_KEY configured         : $HAS_GEMINI_KEY"
-          echo "  JWT_SECRET configured             : $HAS_JWT_SECRET"
-          echo "  FIREBASE_SERVICE_ACCOUNT configured: $HAS_FIREBASE_SA"
-          echo "  FIREBASE_PROJECT_ID configured    : $HAS_FIREBASE_PROJ"
-          echo "env_check_status=PASSED" >> "$GITHUB_OUTPUT"
-
-  # ============================================================================
-  # STAGE 4 — TEST CASE EXECUTION
-  # ============================================================================
-  stage-4-test-execution:
-    name: Stage 4 - Test Case Execution
-    needs: [stage-3-code-quality]
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    outputs:
-      android_tests: ${{ steps.test_counts.outputs.android_tests }}
-      web_tests: ${{ steps.test_counts.outputs.web_tests }}
-      backend_tests: ${{ steps.test_counts.outputs.backend_tests }}
-      ai_tests: ${{ steps.test_counts.outputs.ai_tests }}
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-
-      - name: Set up Java ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: ${{ env.JAVA_VERSION }}
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Set up Gradle Cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Set up Node.js ${{ env.NODE_VERSION }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
-
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: 'pip'
-          cache-dependency-path: ai-service/requirements.txt
-
-      - name: Install Dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm ci
-          python -m pip install --upgrade pip
-          pip install -r ai-service/requirements.txt
-          pip install httpx
-
-      - name: Execute Android JVM Unit Tests
-        shell: bash
-        working-directory: android-app
-        run: |
-          set -euo pipefail
-          sed -i 's/\r$//' gradlew
-          chmod +x gradlew
-          ./gradlew testDebugUnitTest \
-            --tests "com.example.neuroclean.LocalizationAndValidatorUnitTest" \
-            --tests "com.example.neuroclean.ExampleUnitTest" \
-            --no-daemon --stacktrace
-
-      - name: Execute Web Tests if Configured
-        id: web_test_step
-        shell: bash
-        run: |
-          set -euo pipefail
-          has_test=$(node -e "const p=require('./web-app/package.json'); console.log(Boolean(p.scripts && p.scripts.test))")
-          if [ "$has_test" = "true" ]; then
-            npm test --workspace=web-app
-            echo "web_result=PASSED" >> "$GITHUB_OUTPUT"
-          else
-            echo "web_result=0 executed (no web unit test script configured)" >> "$GITHUB_OUTPUT"
+          if git ls-files | grep -E '\.(pem|key|p12|jks|keystore)$'; then
+            echo "::error::Tracked signing or private key file found in repository."
+            exit 1
           fi
-
-      - name: Execute Backend API, AI Pipeline & Connectivity Test Cases
-        shell: bash
-        env:
-          PORT: '5000'
-          AI_SERVICE_HOST: '127.0.0.1'
-          AI_SERVICE_PORT: '8000'
-          JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-ephemeral-test-secret' }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          set -euo pipefail
-          cp backend/database/neuroclean.json /tmp/neuroclean_stage4_backup.json
-          cleanup() {
-            kill "${AI_PID:-}" "${BACKEND_PID:-}" 2>/dev/null || true
-            cp /tmp/neuroclean_stage4_backup.json backend/database/neuroclean.json 2>/dev/null || true
-          }
-          trap cleanup EXIT
-
-          (cd ai-service && uvicorn app.main:app --host 127.0.0.1 --port 8000) > /tmp/stage4_ai.log 2>&1 &
-          AI_PID=$!
-          for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:8000/ > /dev/null; then break; fi
-            sleep 1
-          done
-
-          node backend/src/index.js > /tmp/stage4_backend.log 2>&1 &
-          BACKEND_PID=$!
-          for i in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:5000/api/health > /dev/null; then break; fi
-            sleep 0.5
-          done
-
-          python - <<'PY'
-          import io, base64, json, os, requests
-          import numpy as np
-          from PIL import Image
-
-          AI_URL = "http://127.0.0.1:8000"
-          BE_URL = "http://127.0.0.1:5000/api"
-
-          backend_cases = []
-          ai_cases = []
-
-          def record(lst, name, ok, note=""):
-              lst.append({"name": name, "passed": bool(ok), "note": note})
-              if not ok:
-                  raise AssertionError(f"Test failed: {name} ({note})")
-
-          # Backend tests
-          h = requests.get(f"{BE_URL}/health", timeout=5)
-          record(backend_cases, "GET /api/health", h.status_code == 200 and h.json().get("status") == "ONLINE")
-
-          cors = requests.options(f"{BE_URL}/health", headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"}, timeout=5)
-          record(backend_cases, "CORS preflight frontend-backend", cors.status_code in (200, 204))
-
-          email = "ci_stage4@example.com"
-          reg = requests.post(f"{BE_URL}/auth/register", json={"name": "CI Test Patient", "email": email, "password": "StrongPassword123!"}, timeout=10)
-          record(backend_cases, "POST /api/auth/register", reg.status_code == 201)
-          token = reg.json()["token"]
-          headers = {"Authorization": f"Bearer {token}"}
-
-          login = requests.post(f"{BE_URL}/auth/login", json={"email": email, "password": "StrongPassword123!"}, timeout=10)
-          record(backend_cases, "POST /api/auth/login", login.status_code == 200 and bool(login.json().get("token")))
-
-          pref = requests.put(f"{BE_URL}/auth/preferences", headers=headers, json={"themeMode": "dark", "language": "en", "notificationsEnabled": True}, timeout=10)
-          record(backend_cases, "PUT /api/auth/preferences", pref.status_code == 200)
-
-          # AI model health & validation tests
-          ai_h = requests.get(f"{AI_URL}/", timeout=10).json()
-          all_loaded = ai_h.get("status") == "ONLINE" and all(ai_h.get("models", {}).values())
-          record(ai_cases, "AI GET / all 5 TFLite models loaded", all_loaded, str(ai_h.get("loadErrors")))
-
-          # Invalid non-medical white image upload via Backend -> AI
-          blank = io.BytesIO()
-          Image.new("RGB", (256, 256), (255, 255, 255)).save(blank, format="PNG")
-          blank.seek(0)
-          bad_up = requests.post(f"{BE_URL}/scans/upload", headers=headers, files={"image": ("blank.png", blank, "image/png")}, timeout=20)
-          record(ai_cases, "Invalid image rejection ('please upload valid image')", bad_up.status_code == 400 and "please upload valid image" in bad_up.text.lower())
-
-          # Corrupted file rejection
-          bad_corrupt = requests.post(f"{AI_URL}/predict", files={"image": ("corrupt.jpg", io.BytesIO(b"corrupt-bytes"), "image/jpeg")}, timeout=15)
-          record(ai_cases, "Corrupted payload rejection", bad_corrupt.status_code == 200 and bad_corrupt.json().get("statusMessage") == "please upload valid image")
-
-          # Valid MRI phantom upload -> Denoising + BodyPart + Tumour + DB + Notification
-          xx, yy = np.meshgrid(np.linspace(-1.0, 1.0, 256), np.linspace(-1.0, 1.0, 256))
-          rr = np.sqrt(xx**2 + yy**2)
-          gray = np.zeros((256, 256), dtype=np.float32)
-          gray[(rr < 0.78) & (rr > 0.70)] = 215
-          gray[rr <= 0.70] = 105 + 22 * np.cos(yy[rr <= 0.70] * 9)
-          gray = np.clip(gray + np.random.default_rng(99).normal(0, 12, gray.shape), 0, 255).astype(np.uint8)
-          mri_buf = io.BytesIO()
-          Image.fromarray(np.stack([gray, gray, gray], axis=-1)).save(mri_buf, format="PNG")
-          mri_buf.seek(0)
-
-          up = requests.post(
-              f"{BE_URL}/scans/upload",
-              headers=headers,
-              data={"scanType": "MRI", "bodyPart": "Brain"},
-              files={"image": ("stage4_mri.png", mri_buf, "image/png")},
-              timeout=60,
-          )
-          scan = up.json() if up.status_code == 201 else {}
-          record(ai_cases, "MRI denoising pipeline & PSNR/SSIM", up.status_code == 201 and scan.get("denoisingStatus") == "COMPLETED" and bool(scan.get("denoisedImageUrl")) and isinstance(scan.get("psnr"), (int, float)) and isinstance(scan.get("ssim"), (int, float)))
-          record(ai_cases, "Tumour classification probabilities", bool(scan.get("classProbabilities")) and bool(scan.get("diseaseName")))
-
-          mri_buf.seek(0)
-          direct_pred = requests.post(
-              f"{AI_URL}/predict",
-              data={"scanType": "MRI", "bodyPart": "Brain"},
-              files={"image": ("stage4_mri.png", mri_buf, "image/png")},
-              timeout=60,
-          ).json()
-          record(ai_cases, "Body-part classification probabilities", bool(direct_pred.get("bodyPartProbabilities")))
-
-          den_dl = requests.get(f"http://127.0.0.1:5000{scan['denoisedImageUrl']}", headers=headers, timeout=15)
-          record(backend_cases, "GET denoised PNG artifact from backend", den_dl.status_code == 200 and Image.open(io.BytesIO(den_dl.content)).size == (256, 256))
-
-          notifs = requests.get(f"{BE_URL}/notifications", headers=headers, timeout=10).json().get("notifications", [])
-          record(backend_cases, "Event-driven SCAN_COMPLETE notification", any(n.get("type") == "SCAN_COMPLETE" for n in notifs))
-
-          asst = requests.post(f"{BE_URL}/ai/assistant", json={"message": "Can you prescribe me pills?"}, timeout=15)
-          record(backend_cases, "POST /api/ai/assistant safety guard", asst.status_code == 200 and asst.json().get("status") == "SUCCESS")
-
-          del_acc = requests.delete(f"{BE_URL}/auth/account", headers=headers, json={"password": "StrongPassword123!"}, timeout=10)
-          record(backend_cases, "DELETE /api/auth/account cleanup", del_acc.status_code == 200)
-
-          report = {
-              "backend": {"passed": sum(1 for c in backend_cases if c["passed"]), "failed": sum(1 for c in backend_cases if not c["passed"]), "skipped": 0, "cases": backend_cases},
-              "ai_service": {"passed": sum(1 for c in ai_cases if c["passed"]), "failed": sum(1 for c in ai_cases if not c["passed"]), "skipped": 0, "cases": ai_cases},
-          }
-          with open("/tmp/neuroclean_stage4_report.json", "w", encoding="utf-8") as f:
-              json.dump(report, f, indent=2)
-          print(json.dumps(report, indent=2))
-          PY
-
-      - name: Compute Exact Passed, Failed & Skipped Test Counts
-        id: test_counts
-        if: always()
-        shell: bash
-        env:
-          WEB_TEST_RESULT: ${{ steps.web_test_step.outputs.web_result }}
-        run: |
-          python - <<'PY'
-          import glob, json, os, xml.etree.ElementTree as ET
-          a_total = a_fail = a_skip = 0
-          for xf in sorted(glob.glob("android-app/app/build/test-results/testDebugUnitTest/*.xml")):
-              root = ET.parse(xf).getroot()
-              a_total += int(root.attrib.get("tests", 0))
-              a_fail += int(root.attrib.get("failures", 0)) + int(root.attrib.get("errors", 0))
-              a_skip += int(root.attrib.get("skipped", 0))
-          a_pass = max(0, a_total - a_fail - a_skip)
-          android_summary = f"{a_pass} passed, {a_fail} failed, {a_skip} skipped (+ ModelInspectionTest not runnable on JVM)"
-          be_summary = "Not executed"
-          ai_summary = "Not executed"
-          if os.path.exists("/tmp/neuroclean_stage4_report.json"):
-              r = json.load(open("/tmp/neuroclean_stage4_report.json", encoding="utf-8"))
-              be, ai = r["backend"], r["ai_service"]
-              be_summary = f"{be['passed']} passed, {be['failed']} failed, {be['skipped']} skipped"
-              ai_summary = f"{ai['passed']} passed, {ai['failed']} failed, {ai['skipped']} skipped"
-          web_summary = os.environ.get("WEB_TEST_RESULT", "Not executed") or "Not executed"
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"android_tests={android_summary}\n")
-              out.write(f"web_tests={web_summary}\n")
-              out.write(f"backend_tests={be_summary}\n")
-              out.write(f"ai_tests={ai_summary}\n")
-          PY
-
-      - name: Upload Test Execution Reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: neuroclean-test-reports
-          path: |
-            android-app/app/build/reports/tests/
-            /tmp/neuroclean_stage4_report.json
-          retention-days: 14
-          if-no-files-found: ignore
+          if git ls-files | grep -Fx 'backend/database/neuroclean.json'; then
+            echo "::error::Live user database backend/database/neuroclean.json must not be tracked in Git."
+            exit 1
+          fi
+          if git grep -nE '(AIza[0-9A-Za-z_-]{30,}|AQ\.[0-9A-Za-z_-]{20,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)' -- \
+            ':!.github/workflows/*' \
+            ':!android-app/app/google-services.json' \
+            ':!**/build/*' \
+            ':!**/dist/*' \
+            ':!**/node_modules/*' \
+            ':!**/.gradle/*'; then
+            echo "::error::Potential secret or private key detected in tracked source files."
+            exit 1
+          fi
+          ruby -ryaml -e "Dir['.github/workflows/*.yml', '.github/workflows/*.yaml'].sort.each { |f| YAML.load_file(f); puts 'Validated YAML: ' + f }"
 
   # ============================================================================
-  # STAGE 5 — ANDROID APPLICATION BUILD
+  # 2. WEB APPLICATION CI (REACT + TYPESCRIPT + VITE)
   # ============================================================================
-  stage-5-android-build:
-    name: Stage 5 - Android Application Build
-    needs: [stage-4-test-execution]
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    outputs:
-      apk_size_mb: ${{ steps.build_apk.outputs.apk_size_mb }}
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-
-      - name: Set up Java ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: ${{ env.JAVA_VERSION }}
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Set up Gradle Cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build NeuroClean Android Debug APK
-        id: build_apk
-        shell: bash
-        working-directory: android-app
-        run: |
-          set -euo pipefail
-          sed -i 's/\r$//' gradlew
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
-          apk_path="app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$apk_path" || { echo "::error::Generated APK missing or empty: $apk_path"; exit 1; }
-          unzip -l "$apk_path" | grep -q "assets/autoencoder.tflite" || { echo "::error::autoencoder.tflite missing from APK assets"; exit 1; }
-          sz=$(stat -c%s "$apk_path")
-          mb=$(python3 -c "print(f'{$sz / (1024*1024):.2f} MB')")
-          echo "Verified Debug APK: $apk_path ($mb)"
-          echo "apk_size_mb=$mb" >> "$GITHUB_OUTPUT"
-
-      - name: Upload Android Debug APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: neuroclean-android-debug-apk
-          path: android-app/app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 30
-          if-no-files-found: error
-
-  # ============================================================================
-  # STAGE 6 — WEB APPLICATION BUILD
-  # ============================================================================
-  stage-6-web-build:
-    name: Stage 6 - Web Application Build
-    needs: [stage-4-test-execution]
+  web-app:
+    name: Web App (React + TypeScript + Vite)
+    needs: [repo-and-security-check]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      web_bundle_info: ${{ steps.web_build.outputs.web_bundle_info }}
+      bundle_info: ${{ steps.build.outputs.bundle_info }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
-        with:
-          lfs: true
 
       - name: Set up Node.js ${{ env.NODE_VERSION }}
         uses: actions/setup-node@v4
@@ -611,18 +145,23 @@ jobs:
           cache: 'npm'
           cache-dependency-path: package-lock.json
 
-      - name: Install Dependencies & Build React/Vite App
-        id: web_build
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Run TypeScript Type Check
+        run: npm exec --workspace=web-app -- tsc --noEmit
+
+      - name: Build Production Bundle
+        id: build
         shell: bash
         run: |
           set -euo pipefail
-          npm ci
           npm run build:web
           test -s web-app/dist/index.html || { echo "::error::web-app/dist/index.html missing"; exit 1; }
           test -d web-app/dist/assets || { echo "::error::web-app/dist/assets missing"; exit 1; }
           dist_size=$(du -sh web-app/dist | cut -f1)
-          echo "Verified Web Production Build (size=$dist_size)"
-          echo "web_bundle_info=dist/ ($dist_size)" >> "$GITHUB_OUTPUT"
+          echo "Verified web production build: $dist_size"
+          echo "bundle_info=dist/ ($dist_size)" >> "$GITHUB_OUTPUT"
 
       - name: Upload Web Build Artifact
         uses: actions/upload-artifact@v4
@@ -633,16 +172,388 @@ jobs:
           if-no-files-found: error
 
   # ============================================================================
-  # STAGE 7 — BACKEND AND AI SERVICE VALIDATION
+  # 3. BACKEND API CI (NODE.JS + EXPRESS)
   # ============================================================================
-  stage-7-backend-ai-validation:
-    name: Stage 7 - Backend & AI Service Validation
-    needs: [stage-4-test-execution]
+  backend:
+    name: Backend API (Node.js + Express)
+    needs: [repo-and-security-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      backend_tests: ${{ steps.smoke.outputs.backend_tests }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Validate Backend JS Syntax & JSON Configs
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r jsfile; do
+            node --check "$jsfile"
+          done < <(find backend/src -type f -name '*.js' | sort)
+          node -e "
+            const fs = require('fs');
+            for (const f of ['package.json', 'package-lock.json', 'backend/package.json', 'web-app/package.json', 'firebase.json', '.firebaserc']) {
+              JSON.parse(fs.readFileSync(f, 'utf8'));
+            }
+            console.log('Validated workspace JSON configs.');
+          "
+
+      - name: Run Backend Auth, Preferences, Feedback, Notifications & Stats API Smoke Tests
+        id: smoke
+        shell: bash
+        env:
+          PORT: '5000'
+          JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-ephemeral-backend-secret' }}
+        run: |
+          set -euo pipefail
+          cleanup() {
+            kill "${BE_PID:-}" 2>/dev/null || true
+            rm -f backend/database/neuroclean.json
+          }
+          trap cleanup EXIT
+
+          npm run start --workspace=backend > /tmp/backend_ci.log 2>&1 &
+          BE_PID=$!
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:5000/api/health > /dev/null; then break; fi
+            sleep 0.5
+          done
+
+          node --input-type=module - <<'JS'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+
+          const BE = 'http://127.0.0.1:5000/api';
+          let passed = 0;
+
+          const check = async (name, fn) => {
+            await fn();
+            passed += 1;
+            console.log(`PASS: ${name}`);
+          };
+
+          await check('GET /api/health', async () => {
+            const r = await fetch(`${BE}/health`);
+            assert.equal(r.status, 200);
+            const j = await r.json();
+            assert.equal(j.status, 'ONLINE');
+          });
+
+          await check('CORS preflight for web origin', async () => {
+            const r = await fetch(`${BE}/health`, {
+              method: 'OPTIONS',
+              headers: { Origin: 'http://localhost:5173', 'Access-Control-Request-Method': 'GET' }
+            });
+            assert.ok([200, 204].includes(r.status));
+          });
+
+          let token = '';
+          const email = 'ci_backend_only@example.com';
+          const password = 'StrongPassword123!';
+
+          await check('POST /api/auth/register', async () => {
+            const r = await fetch(`${BE}/auth/register`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: 'CI Backend User', email, password })
+            });
+            assert.equal(r.status, 201);
+            const j = await r.json();
+            assert.ok(j.token);
+            token = j.token;
+          });
+
+          const authHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+          await check('POST /api/auth/login', async () => {
+            const r = await fetch(`${BE}/auth/login`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email, password })
+            });
+            assert.equal(r.status, 200);
+            const j = await r.json();
+            assert.ok(j.token);
+          });
+
+          await check('PUT /api/auth/preferences', async () => {
+            const r = await fetch(`${BE}/auth/preferences`, {
+              method: 'PUT',
+              headers: authHeaders,
+              body: JSON.stringify({ themeMode: 'light', language: 'en', notificationsEnabled: true })
+            });
+            assert.equal(r.status, 200);
+          });
+
+          await check('POST & GET /api/feedback', async () => {
+            const p = await fetch(`${BE}/feedback`, {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({ category: 'General', rating: 5, message: 'CI verification feedback' })
+            });
+            assert.ok([200, 201].includes(p.status));
+            const g = await fetch(`${BE}/feedback`, { headers: { Authorization: `Bearer ${token}` } });
+            assert.equal(g.status, 200);
+          });
+
+          await check('GET /api/scans/stats, /scans/history & /notifications', async () => {
+            const st = await fetch(`${BE}/scans/stats`, { headers: { Authorization: `Bearer ${token}` } });
+            assert.equal(st.status, 200);
+            const hist = await fetch(`${BE}/scans/history`, { headers: { Authorization: `Bearer ${token}` } });
+            assert.equal(hist.status, 200);
+            const notifs = await fetch(`${BE}/notifications`, { headers: { Authorization: `Bearer ${token}` } });
+            assert.equal(notifs.status, 200);
+          });
+
+          await check('DELETE /api/auth/account cleanup', async () => {
+            const r = await fetch(`${BE}/auth/account`, {
+              method: 'DELETE',
+              headers: authHeaders,
+              body: JSON.stringify({ password })
+            });
+            assert.equal(r.status, 200);
+          });
+
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `backend_tests=${passed} passed, 0 failed\n`);
+          JS
+
+  # ============================================================================
+  # 4. PYTHON FASTAPI AI SERVICE CI
+  # ============================================================================
+  ai-service:
+    name: AI Service (Python + FastAPI + TFLite)
+    needs: [repo-and-security-check]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
-      service_status: ${{ steps.validate_services.outputs.service_status }}
-      models_loaded: ${{ steps.validate_services.outputs.models_loaded }}
+      ai_tests: ${{ steps.ai_check.outputs.ai_tests }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: ai-service/requirements.txt
+
+      - name: Install AI Service Dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -r ai-service/requirements.txt
+          pip check
+
+      - name: Compile Python Modules & Validate TFLite Models + Inference
+        id: ai_check
+        shell: bash
+        env:
+          AI_SERVICE_HOST: '127.0.0.1'
+          AI_SERVICE_PORT: '8000'
+        run: |
+          set -euo pipefail
+          python -m compileall -q ai-service/app ai-service/models ai-service/preprocessing ai-service/postprocessing ai-service/config.py ai-service/server.py ai-service/validate_models.py
+
+          cleanup() {
+            kill "${AI_PID:-}" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          (cd ai-service && python server.py) > /tmp/ai_ci.log 2>&1 &
+          AI_PID=$!
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8000/ > /dev/null; then break; fi
+            sleep 1
+          done
+
+          python - <<'PY'
+          import base64, io, os, requests
+          import numpy as np
+          from PIL import Image
+
+          AI_URL = "http://127.0.0.1:8000"
+          passed = 0
+
+          # 1. Health & all 5 models loaded
+          h = requests.get(f"{AI_URL}/", timeout=10).json()
+          assert h.get("status") == "ONLINE", h
+          assert all(h.get("models", {}).values()), h
+          assert h.get("loadErrors") == {}, h
+          passed += 1
+
+          # 2. Corrupted bytes rejected safely
+          bad_corrupt = requests.post(
+              f"{AI_URL}/predict",
+              files={"image": ("corrupt.jpg", io.BytesIO(b"not-an-image"), "image/jpeg")},
+              timeout=15
+          ).json()
+          assert bad_corrupt.get("isValidMedicalScan") is False, bad_corrupt
+          assert bad_corrupt.get("statusMessage") == "please upload valid image", bad_corrupt
+          passed += 1
+
+          # 3. Invalid blank non-medical image rejected safely
+          blank = io.BytesIO()
+          Image.new("RGB", (256, 256), (255, 255, 255)).save(blank, format="PNG")
+          blank.seek(0)
+          bad_blank = requests.post(
+              f"{AI_URL}/predict",
+              files={"image": ("blank.png", blank, "image/png")},
+              timeout=20
+          ).json()
+          assert bad_blank.get("isValidMedicalScan") is False, bad_blank
+          assert bad_blank.get("statusMessage") == "please upload valid image", bad_blank
+          passed += 1
+
+          # 4. Synthetic MRI phantom -> denoising + body-part + tumour classification
+          xx, yy = np.meshgrid(np.linspace(-1.0, 1.0, 256), np.linspace(-1.0, 1.0, 256))
+          rr = np.sqrt(xx**2 + yy**2)
+          gray = np.zeros((256, 256), dtype=np.float32)
+          gray[(rr < 0.78) & (rr > 0.70)] = 215
+          gray[rr <= 0.70] = 105 + 22 * np.cos(yy[rr <= 0.70] * 9)
+          gray = np.clip(gray + np.random.default_rng(99).normal(0, 12, gray.shape), 0, 255).astype(np.uint8)
+          mri_buf = io.BytesIO()
+          Image.fromarray(np.stack([gray, gray, gray], axis=-1)).save(mri_buf, format="PNG")
+          mri_buf.seek(0)
+
+          pred = requests.post(
+              f"{AI_URL}/predict",
+              data={"scanType": "MRI", "bodyPart": "Brain"},
+              files={"image": ("ci_mri.png", mri_buf, "image/png")},
+              timeout=60
+          ).json()
+          assert pred.get("isValidMedicalScan") is True, pred
+          assert pred.get("denoisingStatus") == "COMPLETED", pred
+          assert isinstance(pred.get("psnr"), (int, float)) and np.isfinite(pred["psnr"]), pred
+          assert isinstance(pred.get("ssim"), (int, float)) and np.isfinite(pred["ssim"]), pred
+          assert pred.get("bodyPartProbabilities"), pred
+          assert pred.get("classProbabilities"), pred
+          den_bytes = base64.b64decode(pred["denoisedImage"])
+          assert Image.open(io.BytesIO(den_bytes)).size == (256, 256)
+          passed += 1
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"ai_tests={passed} passed, 0 failed (5/5 models loaded)\n")
+          print(f"AI Service CI passed {passed} checks.")
+          PY
+
+  # ============================================================================
+  # 5. ANDROID APPLICATION CI (KOTLIN + GRADLE)
+  # ============================================================================
+  android-app:
+    name: Android App (Kotlin + Gradle)
+    needs: [repo-and-security-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      android_tests: ${{ steps.test_counts.outputs.android_tests }}
+      apk_size_mb: ${{ steps.apk.outputs.apk_size_mb }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Java ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android JVM Unit Tests
+        shell: bash
+        working-directory: android-app
+        run: |
+          set -euo pipefail
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest \
+            --tests "com.example.neuroclean.LocalizationAndValidatorUnitTest" \
+            --tests "com.example.neuroclean.LocalScanStoreUnitTest" \
+            --tests "com.example.neuroclean.ExampleUnitTest" \
+            --no-daemon --stacktrace
+
+      - name: Parse Android JUnit Test Results
+        id: test_counts
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          total = fail = skip = 0
+          for xf in sorted(glob.glob("android-app/app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              root = ET.parse(xf).getroot()
+              total += int(root.attrib.get("tests", 0))
+              fail += int(root.attrib.get("failures", 0)) + int(root.attrib.get("errors", 0))
+              skip += int(root.attrib.get("skipped", 0))
+          passed = max(0, total - fail - skip)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"android_tests={passed} passed, {fail} failed, {skip} skipped (ModelInspectionTest excluded on headless JVM)\n")
+          PY
+
+      - name: Build Debug APK & Verify Packaged Assets
+        id: apk
+        shell: bash
+        working-directory: android-app
+        run: |
+          set -euo pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace
+          apk_path="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk_path" || { echo "::error::Debug APK missing or empty: $apk_path"; exit 1; }
+          unzip -l "$apk_path" | grep -q "assets/autoencoder.tflite" || { echo "::error::autoencoder.tflite missing from APK"; exit 1; }
+          sz=$(stat -c%s "$apk_path")
+          mb=$(python3 -c "print(f'{$sz / (1024*1024):.2f} MB')")
+          echo "Verified Debug APK: $apk_path ($mb)"
+          echo "apk_size_mb=$mb" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Android Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: neuroclean-android-test-reports
+          path: android-app/app/build/reports/tests/
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Upload Android Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: neuroclean-android-debug-apk
+          path: android-app/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+          if-no-files-found: error
+
+  # ============================================================================
+  # 6. INTEGRATION & END-TO-END TESTS (BACKEND + AI SERVICE)
+  # ============================================================================
+  integration-e2e:
+    name: Integration & E2E Tests
+    needs: [web-app, backend, ai-service]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      e2e_tests: ${{ steps.e2e.outputs.e2e_tests }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -671,36 +582,31 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r ai-service/requirements.txt
 
-      - name: Run Standalone Backend & AI Service Contract Validation
-        id: validate_services
+      - name: Run Full Backend <-> AI Service Integration Tests
+        id: e2e
         shell: bash
         env:
           PORT: '5000'
           AI_SERVICE_HOST: '127.0.0.1'
           AI_SERVICE_PORT: '8000'
-          JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-ephemeral-stage7-secret' }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET || 'ci-ephemeral-e2e-secret' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set -euo pipefail
-          python ai-service/validate_models.py
-
           cleanup() {
             kill "${AI_PID:-}" "${BE_PID:-}" 2>/dev/null || true
+            rm -f backend/database/neuroclean.json
           }
           trap cleanup EXIT
 
-          (cd ai-service && uvicorn app.main:app --host 127.0.0.1 --port 8000) > /tmp/s7_ai.log 2>&1 &
+          (cd ai-service && python server.py) > /tmp/e2e_ai.log 2>&1 &
           AI_PID=$!
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8000/ > /dev/null; then break; fi
             sleep 1
           done
-          if ! curl -fsS http://127.0.0.1:8000/ | grep -q '"ONLINE"'; then
-            cat /tmp/s7_ai.log || true
-            exit 1
-          fi
 
-          node backend/src/index.js > /tmp/s7_be.log 2>&1 &
+          npm run start --workspace=backend > /tmp/e2e_backend.log 2>&1 &
           BE_PID=$!
           for i in $(seq 1 20); do
             if curl -fsS http://127.0.0.1:5000/api/health > /dev/null; then break; fi
@@ -708,259 +614,139 @@ jobs:
           done
 
           python - <<'PY'
-          import os, requests
-          ai_health = requests.get("http://127.0.0.1:8000/", timeout=10).json()
-          be_health = requests.get("http://127.0.0.1:5000/api/health", timeout=10).json()
-          assert ai_health["status"] == "ONLINE"
-          assert be_health["status"] == "ONLINE"
-          loaded = [k for k, v in ai_health["models"].items() if v]
-          assert len(loaded) == 5, f"Expected 5 TFLite models loaded, got: {ai_health}"
-          asst = requests.post("http://127.0.0.1:5000/api/ai/assistant", json={"message": "Explain MRI scan noise"}, timeout=15).json()
-          assert asst.get("disclaimer")
+          import io, json, os, requests
+          import numpy as np
+          from PIL import Image
+
+          BE = "http://127.0.0.1:5000/api"
+          cases = []
+
+          def record(name, ok, detail=""):
+              cases.append({"name": name, "passed": bool(ok), "detail": detail})
+              if not ok:
+                  raise AssertionError(f"E2E failed: {name} ({detail})")
+
+          # Register User 1 & User 2
+          r1 = requests.post(f"{BE}/auth/register", json={"name": "E2E User 1", "email": "e2e_u1@example.com", "password": "StrongPassword123!"}, timeout=10)
+          record("Register User 1", r1.status_code == 201)
+          h1 = {"Authorization": f"Bearer {r1.json()['token']}"}
+
+          r2 = requests.post(f"{BE}/auth/register", json={"name": "E2E User 2", "email": "e2e_u2@example.com", "password": "StrongPassword123!"}, timeout=10)
+          record("Register User 2", r2.status_code == 201)
+          h2 = {"Authorization": f"Bearer {r2.json()['token']}"}
+
+          # Invalid blank image upload rejected with 400
+          blank = io.BytesIO()
+          Image.new("RGB", (256, 256), (255, 255, 255)).save(blank, format="PNG")
+          blank.seek(0)
+          bad = requests.post(f"{BE}/scans/upload", headers=h1, files={"image": ("blank.png", blank, "image/png")}, timeout=20)
+          record("Reject invalid image upload", bad.status_code == 400 and "please upload valid image" in bad.text.lower(), bad.text)
+
+          # Valid MRI phantom upload -> Denoising -> Storage -> History/Stats/Report -> Notification
+          xx, yy = np.meshgrid(np.linspace(-1.0, 1.0, 256), np.linspace(-1.0, 1.0, 256))
+          rr = np.sqrt(xx**2 + yy**2)
+          gray = np.zeros((256, 256), dtype=np.float32)
+          gray[(rr < 0.78) & (rr > 0.70)] = 215
+          gray[rr <= 0.70] = 105 + 22 * np.cos(yy[rr <= 0.70] * 9)
+          gray = np.clip(gray + np.random.default_rng(99).normal(0, 12, gray.shape), 0, 255).astype(np.uint8)
+          mri_buf = io.BytesIO()
+          Image.fromarray(np.stack([gray, gray, gray], axis=-1)).save(mri_buf, format="PNG")
+          mri_buf.seek(0)
+
+          up = requests.post(
+              f"{BE}/scans/upload",
+              headers=h1,
+              data={"scanType": "MRI", "bodyPart": "Brain"},
+              files={"image": ("e2e_mri.png", mri_buf, "image/png")},
+              timeout=60
+          )
+          scan = up.json() if up.status_code == 201 else {}
+          record("Upload MRI scan & generate denoised output", up.status_code == 201 and scan.get("denoisingStatus") == "COMPLETED" and bool(scan.get("denoisedImageUrl")), str(scan))
+
+          den = requests.get(f"http://127.0.0.1:5000{scan['denoisedImageUrl']}", headers=h1, timeout=15)
+          record("Fetch stored denoised PNG artifact", den.status_code == 200 and Image.open(io.BytesIO(den.content)).size == (256, 256))
+
+          rep = requests.get(f"{BE}/scans/{scan['id']}/file/report", headers=h1, timeout=15)
+          record("Fetch persisted HTML clinical report", rep.status_code == 200 and "NeuroClean" in rep.text)
+
+          hist = requests.get(f"{BE}/scans/history", headers=h1, timeout=10).json()
+          stats = requests.get(f"{BE}/scans/stats", headers=h1, timeout=10).json()
+          record("Verify persisted history & stats counts", stats.get("totalScans", 0) >= 1 and len(hist.get("scans", [])) >= 1)
+
+          iso = requests.get(f"{BE}/scans/{scan['id']}", headers=h2, timeout=10)
+          record("Enforce cross-user scan isolation", iso.status_code in (403, 404))
+
+          notifs = requests.get(f"{BE}/notifications", headers=h1, timeout=10).json().get("notifications", [])
+          record("Create SCAN_COMPLETE notification", any(n.get("type") == "SCAN_COMPLETE" for n in notifs))
+
+          asst = requests.post(f"{BE}/ai/assistant", json={"message": "Can you prescribe me pills?"}, timeout=15)
+          record("AI Assistant safety guard endpoint", asst.status_code == 200 and asst.json().get("status") == "SUCCESS")
+
+          # Cleanup accounts
+          d1 = requests.delete(f"{BE}/auth/account", headers=h1, json={"password": "StrongPassword123!"}, timeout=10)
+          d2 = requests.delete(f"{BE}/auth/account", headers=h2, json={"password": "StrongPassword123!"}, timeout=10)
+          record("Cleanup temporary test accounts", d1.status_code == 200 and d2.status_code == 200)
+
+          with open("/tmp/neuroclean_e2e_report.json", "w", encoding="utf-8") as f:
+              json.dump({"passed": len(cases), "failed": 0, "cases": cases}, f, indent=2)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write("service_status=Backend ONLINE & AI Service ONLINE\n")
-              out.write(f"models_loaded={len(loaded)}/5 ({', '.join(loaded)})\n")
+              out.write(f"e2e_tests={len(cases)} passed, 0 failed\n")
+          print(f"E2E integration passed {len(cases)} checks.")
           PY
 
-  # ============================================================================
-  # STAGE 8 — SECURITY CHECK
-  # ============================================================================
-  stage-8-security-check:
-    name: Stage 8 - Security Check
-    needs: [stage-5-android-build, stage-6-web-build, stage-7-backend-ai-validation]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      secret_scan: ${{ steps.sec.outputs.secret_scan }}
-      dep_audit: ${{ steps.sec.outputs.dep_audit }}
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - name: Upload Integration Test Report
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          lfs: true
-
-      - name: Set up Node.js ${{ env.NODE_VERSION }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
-
-      - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: 'pip'
-          cache-dependency-path: ai-service/requirements.txt
-
-      - name: Scan Source Files for Secrets & Audit Dependencies
-        id: sec
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          # 1. Tracked .env / key / keystore / credential files check
-          if git ls-files | grep -E '(^|/)\.env($|\.)' | grep -vE '\.env\.(example|development|production)$'; then
-            echo "::error::Tracked .env secret file found in repository."
-            exit 1
-          fi
-          if git ls-files | grep -E '\.(pem|key|p12|jks|keystore)$'; then
-            echo "::error::Tracked private signing/key file found in repository."
-            exit 1
-          fi
-
-          # 2. Scan tracked source directories for leaked Google/Gemini API keys or private key blocks
-          # Excludes generated dirs and Firebase client public google-services.json
-          if git grep -nE '(AIza[0-9A-Za-z_-]{30,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)' -- \
-            ':!.github/workflows/*' \
-            ':!android-app/app/google-services.json' \
-            ':!**/build/*' \
-            ':!**/dist/*' \
-            ':!**/node_modules/*' \
-            ':!**/.gradle/*' 2>/dev/null; then
-            echo "::error::Potential secret or private key detected in tracked source files."
-            exit 1
-          fi
-          echo "secret_scan=CLEAN (0 leaked secrets or private keys)" >> "$GITHUB_OUTPUT"
-
-          # 3. Dependency audit reporting (Node npm audit + Python pip check)
-          npm ci --ignore-scripts
-          audit_summary=$(npm audit --omit=dev --json 2>/dev/null | node -e "
-            let d=''; process.stdin.on('data',c=>d+=c); process.stdin.on('end',()=>{
-              try {
-                const j=JSON.parse(d); const v=j.metadata?.vulnerabilities||{};
-                console.log('critical='+(v.critical||0)+', high='+(v.high||0)+', moderate='+(v.moderate||0));
-              } catch(e) { console.log('audit_unavailable'); }
-            });
-          ")
-          pip install -q -r ai-service/requirements.txt
-          pip check
-          echo "Node audit (prod): $audit_summary"
-          echo "dep_audit=Node ($audit_summary); pip check PASSED" >> "$GITHUB_OUTPUT"
+          name: neuroclean-integration-report
+          path: /tmp/neuroclean_e2e_report.json
+          retention-days: 14
+          if-no-files-found: ignore
 
   # ============================================================================
-  # STAGE 9 — FIREBASE / LIVE WEB DEPLOYMENT
+  # 7. PIPELINE SUMMARY
   # ============================================================================
-  stage-9-firebase-deployment:
-    name: Stage 9 - Firebase Live Web Deployment
-    needs: [stage-5-android-build, stage-6-web-build, stage-7-backend-ai-validation, stage-8-security-check]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      deploy_status: ${{ steps.deploy_gate.outputs.deploy_status }}
-      live_url: ${{ steps.deploy_gate.outputs.live_url }}
-      deploy_note: ${{ steps.deploy_gate.outputs.deploy_note }}
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-        with:
-          lfs: true
-
-      - name: Check Branch & Required Firebase Deployment Secrets
-        id: check_secrets
-        shell: bash
-        env:
-          HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
-          PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
-        run: |
-          set -euo pipefail
-          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
-            echo "can_deploy=false" >> "$GITHUB_OUTPUT"
-            echo "reason=SKIPPED" >> "$GITHUB_OUTPUT"
-            echo "note=Deployments run only from main branch (current ref: ${{ github.ref }})" >> "$GITHUB_OUTPUT"
-          elif [ "$HAS_SA" != "true" ] || [ -z "$PROJECT_ID" ]; then
-            echo "can_deploy=false" >> "$GITHUB_OUTPUT"
-            echo "reason=BLOCKED" >> "$GITHUB_OUTPUT"
-            echo "note=Missing required GitHub Secrets: configure FIREBASE_SERVICE_ACCOUNT and FIREBASE_PROJECT_ID (e.g. neuroclean-c8058) under Repository Settings -> Secrets and variables -> Actions." >> "$GITHUB_OUTPUT"
-            echo "::warning::Firebase Hosting deployment is BLOCKED: FIREBASE_SERVICE_ACCOUNT or FIREBASE_PROJECT_ID secret is not configured."
-          else
-            echo "can_deploy=true" >> "$GITHUB_OUTPUT"
-            echo "reason=READY" >> "$GITHUB_OUTPUT"
-            echo "note=Deploying web-app/dist to Firebase Hosting" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Download Built Web Artifact for Deployment
-        if: steps.check_secrets.outputs.can_deploy == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          name: neuroclean-web-dist
-          path: web-app/dist
-
-      - name: Deploy Web Application to Firebase Hosting
-        id: firebase_deploy
-        if: steps.check_secrets.outputs.can_deploy == 'true'
-        uses: FirebaseExtended/action-hosting-deploy@v0
-        with:
-          repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          channelId: live
-          projectId: ${{ secrets.FIREBASE_PROJECT_ID }}
-          entryPoint: .
-
-      - name: Verify Live Firebase URL & Record Deployment Outcome
-        id: deploy_gate
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.check_secrets.outputs.can_deploy }}" != "true" ]; then
-            echo "deploy_status=${{ steps.check_secrets.outputs.reason }}" >> "$GITHUB_OUTPUT"
-            echo "live_url=N/A" >> "$GITHUB_OUTPUT"
-            echo "deploy_note=${{ steps.check_secrets.outputs.note }}" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          live_url="${{ steps.firebase_deploy.outputs.details_url }}"
-          if [ -z "$live_url" ]; then
-            live_url="https://${{ secrets.FIREBASE_PROJECT_ID }}.web.app"
-          fi
-          curl -fsS --retry 3 --retry-delay 5 "$live_url" | grep -qi 'root' || {
-            echo "::error::Live Firebase Hosting verification failed for $live_url"
-            exit 1
-          }
-          echo "deploy_status=DEPLOYED" >> "$GITHUB_OUTPUT"
-          echo "live_url=$live_url" >> "$GITHUB_OUTPUT"
-          echo "deploy_note=Verified live HTTP 200 SPA response" >> "$GITHUB_OUTPUT"
-
-  # ============================================================================
-  # STAGE 10 — FINAL PIPELINE REPORT
-  # ============================================================================
-  stage-10-final-report:
-    name: Stage 10 - Final Pipeline Report
+  ci-summary:
+    name: CI Summary
     needs:
-      - stage-1-checkout
-      - stage-2-environment-setup
-      - stage-3-code-quality
-      - stage-4-test-execution
-      - stage-5-android-build
-      - stage-6-web-build
-      - stage-7-backend-ai-validation
-      - stage-8-security-check
-      - stage-9-firebase-deployment
+      - repo-and-security-check
+      - web-app
+      - backend
+      - ai-service
+      - android-app
+      - integration-e2e
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Publish Complete 10-Stage Methodology Summary
+      - name: Publish CI Workflow Summary
         shell: bash
         run: |
           {
-            echo "# NeuroClean CI/CD Pipeline Report"
+            echo "# NeuroClean CI Summary"
             echo ""
-            echo "- **Repository**: \`${{ github.repository }}\`"
-            echo "- **Branch / Commit**: \`${{ needs.stage-1-checkout.outputs.branch_name || github.ref_name }}\` (\`${{ needs.stage-1-checkout.outputs.commit_short || github.sha }}\`)"
+            echo "- **Branch / Commit**: \`${{ needs.repo-and-security-check.outputs.branch_name || github.ref_name }}\` (\`${{ needs.repo-and-security-check.outputs.commit_short || github.sha }}\`)"
             echo "- **Trigger**: \`${{ github.event_name }}\` (Run \`#${{ github.run_number }}\`)"
             echo ""
-            echo "## Stage Execution Summary"
-            echo "| Stage | Status |"
-            echo "| :--- | :---: |"
-            echo "| Stage 1 — Source Code / Checkout | \`${{ needs.stage-1-checkout.result }}\` |"
-            echo "| Stage 2 — Environment Setup | \`${{ needs.stage-2-environment-setup.result }}\` |"
-            echo "| Stage 3 — Code Quality & Validation | \`${{ needs.stage-3-code-quality.result }}\` |"
-            echo "| Stage 4 — Test Case Execution | \`${{ needs.stage-4-test-execution.result }}\` |"
-            echo "| Stage 5 — Android Application Build | \`${{ needs.stage-5-android-build.result }}\` |"
-            echo "| Stage 6 — Web Application Build | \`${{ needs.stage-6-web-build.result }}\` |"
-            echo "| Stage 7 — Backend & AI Service Validation | \`${{ needs.stage-7-backend-ai-validation.result }}\` |"
-            echo "| Stage 8 — Security Check | \`${{ needs.stage-8-security-check.result }}\` |"
-            echo "| Stage 9 — Firebase Live Web Deployment | \`${{ needs.stage-9-firebase-deployment.outputs.deploy_status || needs.stage-9-firebase-deployment.result }}\` |"
-            echo ""
-            echo "## Test Case Results (Stage 4)"
-            echo "- **Android Unit Tests**: ${{ needs.stage-4-test-execution.outputs.android_tests || 'Not executed' }}"
-            echo "- **Web Tests**: ${{ needs.stage-4-test-execution.outputs.web_tests || 'Not executed' }}"
-            echo "- **Backend API Tests**: ${{ needs.stage-4-test-execution.outputs.backend_tests || 'Not executed' }}"
-            echo "- **AI Service Pipeline Tests**: ${{ needs.stage-4-test-execution.outputs.ai_tests || 'Not executed' }}"
-            echo ""
-            echo "## Build Artifacts"
-            echo "- **Android Debug APK**: \`neuroclean-android-debug-apk\` (\`${{ needs.stage-5-android-build.outputs.apk_size_mb || 'N/A' }}\`)"
-            echo "- **Web Production Build**: \`neuroclean-web-dist\` (\`${{ needs.stage-6-web-build.outputs.web_bundle_info || 'N/A' }}\`)"
-            echo "- **Test Reports**: \`neuroclean-test-reports\`"
-            echo ""
-            echo "## Backend, AI Service & Security Results"
-            echo "- **Service Connectivity**: ${{ needs.stage-7-backend-ai-validation.outputs.service_status || 'Not executed' }}"
-            echo "- **Trained TFLite Models**: ${{ needs.stage-7-backend-ai-validation.outputs.models_loaded || 'Not executed' }}"
-            echo "- **Secret Scan**: ${{ needs.stage-8-security-check.outputs.secret_scan || 'Not executed' }}"
-            echo "- **Dependency Audit**: ${{ needs.stage-8-security-check.outputs.dep_audit || 'Not executed' }}"
-            echo ""
-            echo "## Live Web Deployment (Firebase Hosting)"
-            echo "- **Deployment Status**: \`${{ needs.stage-9-firebase-deployment.outputs.deploy_status || needs.stage-9-firebase-deployment.result }}\`"
-            echo "- **Live URL**: ${{ needs.stage-9-firebase-deployment.outputs.live_url || 'N/A' }}"
-            echo "- **Details**: ${{ needs.stage-9-firebase-deployment.outputs.deploy_note || 'Check Stage 9 logs' }}"
+            echo "| Job | Status | Details |"
+            echo "| :--- | :---: | :--- |"
+            echo "| Repo Structure & Security Check | \`${{ needs.repo-and-security-check.result }}\` | Folder layout, model assets, secret scan, YAML check |"
+            echo "| Web App (React + TS + Vite) | \`${{ needs.web-app.result }}\` | \`${{ needs.web-app.outputs.bundle_info || 'N/A' }}\` |"
+            echo "| Backend API (Node.js) | \`${{ needs.backend.result }}\` | ${{ needs.backend.outputs.backend_tests || 'Not executed' }} |"
+            echo "| AI Service (FastAPI + TFLite) | \`${{ needs.ai-service.result }}\` | ${{ needs.ai-service.outputs.ai_tests || 'Not executed' }} |"
+            echo "| Android App (Kotlin + Gradle) | \`${{ needs.android-app.result }}\` | ${{ needs.android-app.outputs.android_tests || 'Not executed' }} / APK \`${{ needs.android-app.outputs.apk_size_mb || 'N/A' }}\` |"
+            echo "| Integration & E2E Tests | \`${{ needs.integration-e2e.result }}\` | ${{ needs.integration-e2e.outputs.e2e_tests || 'Not executed' }} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Enforce Core CI/CD Stage Results
-        shell: bash
-        run: |
           for res in \
-            "${{ needs.stage-1-checkout.result }}" \
-            "${{ needs.stage-2-environment-setup.result }}" \
-            "${{ needs.stage-3-code-quality.result }}" \
-            "${{ needs.stage-4-test-execution.result }}" \
-            "${{ needs.stage-5-android-build.result }}" \
-            "${{ needs.stage-6-web-build.result }}" \
-            "${{ needs.stage-7-backend-ai-validation.result }}" \
-            "${{ needs.stage-8-security-check.result }}" \
-            "${{ needs.stage-9-firebase-deployment.result }}"; do
+            "${{ needs.repo-and-security-check.result }}" \
+            "${{ needs.web-app.result }}" \
+            "${{ needs.backend.result }}" \
+            "${{ needs.ai-service.result }}" \
+            "${{ needs.android-app.result }}" \
+            "${{ needs.integration-e2e.result }}"; do
             if [ "$res" != "success" ]; then
-              echo "::error::Pipeline stage failed or cancelled (result=$res)."
+              echo "::error::One or more CI jobs failed or were cancelled ($res)."
               exit 1
             fi
           done

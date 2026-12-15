@@ -10,8 +10,12 @@ import kotlin.math.log10
 
 fun loadBitmapFromUri(context: Context, uri: Uri): Bitmap? {
     return try {
-        val inputStream = context.contentResolver.openInputStream(uri) ?: return null
-        val originalBitmap = BitmapFactory.decodeStream(inputStream) ?: return null
+        val decodeOpts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val originalBitmap = context.contentResolver.openInputStream(uri)?.use { inputStream ->
+            BitmapFactory.decodeStream(inputStream, null, decodeOpts)
+        } ?: return null
 
         var orientation = android.media.ExifInterface.ORIENTATION_NORMAL
         try {
@@ -55,8 +59,9 @@ fun loadBitmapFromUri(context: Context, uri: Uri): Bitmap? {
 }
 
 fun calculatePSNR(original: Bitmap, denoised: Bitmap): Double {
-    val width = original.width
-    val height = original.height
+    val width = minOf(original.width, denoised.width)
+    val height = minOf(original.height, denoised.height)
+    if (width <= 0 || height <= 0) return 0.0
     var mse = 0.0
 
     val origPixels = IntArray(width * height)
@@ -89,9 +94,10 @@ fun calculatePSNR(original: Bitmap, denoised: Bitmap): Double {
 }
 
 fun calculateSSIM(original: Bitmap, denoised: Bitmap): Double {
-    val width = original.width
-    val height = original.height
+    val width = minOf(original.width, denoised.width)
+    val height = minOf(original.height, denoised.height)
     val n = width * height
+    if (n <= 1) return 1.0
 
     val origPixels = IntArray(n)
     val denoiPixels = IntArray(n)

@@ -112,7 +112,7 @@ fun ResultScreen(
     val currentReportId = remember { reportId.ifEmpty { "report_${System.currentTimeMillis()}_$userId" } }
     val formattedDateTime = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date()) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(currentReportId) {
         visibleState = true
         // Requirement 9: Log AI Prediction Success
         android.util.Log.d("NeuroCleanStorage", "AI prediction success: $prediction (confidence: ${String.format(java.util.Locale.US, "%.1f", confidence)}%)")
@@ -126,6 +126,71 @@ fun ResultScreen(
                     if (fetchedAge != null) patientAge = fetchedAge
                     if (fetchedGender != null) patientGender = fetchedGender
                 }
+        }
+
+        // Persist scan, denoised image, PSNR/SSIM metrics, and PDF report locally so data never vanishes on restart/offline
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val generatedPdf = generatePdfReportFile(
+                    context = context,
+                    reportId = currentReportId,
+                    patientName = patientName,
+                    patientId = userId.take(8),
+                    age = patientAge,
+                    gender = patientGender,
+                    dateTime = formattedDateTime,
+                    prediction = prediction,
+                    tumorType = prediction,
+                    confidence = confidence,
+                    severity = if (prediction.contains("glioma", true) || prediction.contains("fracture", true)) "High" else "Low",
+                    affectedRegion = "$bodyPart Anatomical Region",
+                    modelVersion = modelVersion,
+                    analysisDuration = "$predictionTimeMs ms",
+                    specialist = if (bodyPart.equals("Chest", true)) "Pulmonologist" else if (bodyPart.equals("Bone", true)) "Orthopedist" else "Neurologist",
+                    recommendations = "AI-assisted screening requires qualified physician review.",
+                    hospitalNotes = "AI-Assisted Screening Report (Requires Physician Review)",
+                    bitmap = denoisedBitmap ?: originalBitmap
+                )
+                val denStatus = if (denoisedBitmap != null) "COMPLETED" else "FAILED"
+                val procStatus = if (prediction.isNotBlank()) "COMPLETED" else "FAILED"
+                val persistedLocal = com.example.neuroclean.repository.LocalScanStore.saveScan(
+                    context = context,
+                    userId = userId,
+                    item = MedicalReportItem(
+                        reportId = currentReportId,
+                        patientName = patientName,
+                        patientId = userId.take(8),
+                        age = patientAge,
+                        gender = patientGender,
+                        dateTime = formattedDateTime,
+                        predictionResult = prediction,
+                        tumorType = prediction,
+                        confidenceScore = confidence.toDouble(),
+                        severity = if (prediction.contains("glioma", true) || prediction.contains("fracture", true)) "High" else "Low",
+                        brainRegion = "$bodyPart Anatomical Region",
+                        modelVersion = modelVersion,
+                        analysisDuration = "$predictionTimeMs ms",
+                        recommendedSpecialist = if (bodyPart.equals("Chest", true)) "Pulmonologist" else if (bodyPart.equals("Bone", true)) "Orthopedist" else "Neurologist",
+                        recommendations = "Consult a qualified medical specialist.",
+                        hospitalNotes = "AI-Assisted Screening Report (Requires Physician Review)",
+                        scanType = inferredScanType,
+                        bodyPart = bodyPart,
+                        psnr = psnr,
+                        ssim = ssim,
+                        denoisingStatus = denStatus,
+                        processingStatus = procStatus,
+                        errorMessage = denoisingError
+                    ),
+                    originalBitmap = originalBitmap,
+                    denoisedBitmap = denoisedBitmap,
+                    highlightedBitmap = gradCamOverlayBitmap,
+                    pdfFile = generatedPdf
+                )
+                isSavedToFirebase = true
+                com.example.neuroclean.repository.BackendSyncClient.pushScan(context, persistedLocal)
+            } catch (e: Exception) {
+                android.util.Log.e("NeuroCleanStorage", "Local scan persistence error: ${e.message}", e)
+            }
         }
 
         // Auto-save to Firebase Firestore and Storage on result view
@@ -1370,6 +1435,8 @@ private fun saveAnalysisToFirebase(
                 onSuccess()
             }
             .addOnFailureListener {
+                NotificationEngine.notifyAnalysisCompleted(userId, reportId, prediction, context)
+                NotificationEngine.notifyReportAvailable(userId, reportId, context)
                 onSuccess()
             }
     }

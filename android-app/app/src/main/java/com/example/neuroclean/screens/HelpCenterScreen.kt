@@ -32,7 +32,15 @@ fun HelpCenterScreen(
     val strings = com.example.neuroclean.i18n.LocalAppStrings.current
     val context = androidx.compose.ui.platform.LocalContext.current
     var message by remember { mutableStateOf("") }
-    var aiResponse by remember { mutableStateOf("Welcome to NeuroClean AI Assistant. Ask anything about scan validation, denoising, brain tumours, confidence scores, or Grad-CAM heatmaps.") }
+    var aiResponse by remember(resultContext) {
+        mutableStateOf(
+            if (resultContext != null) {
+                "Recent scan loaded: ${resultContext["bodyPart"] ?: "Medical"} ${resultContext["scanType"] ?: "Scan"} — ${resultContext["diseaseName"] ?: "Completed"} (${resultContext["confidence"] ?: "N/A"}%). Ask me about your scan report, denoising quality, or Grad-CAM."
+            } else {
+                "Welcome to NeuroClean AI Assistant. Ask anything about scan validation, denoising, brain tumours, confidence scores, or Grad-CAM heatmaps."
+            }
+        )
+    }
     var isQuerying by remember { mutableStateOf(false) }
     val chatHistory = remember { mutableStateListOf<ChatMessage>() }
     val coroutineScope = rememberCoroutineScope()
@@ -176,13 +184,36 @@ fun HelpCenterScreen(
             border = BorderStroke(1.dp, appColors.cardBorder),
             elevation = CardDefaults.cardElevation(2.dp)
         ) {
-            Text(
-                text = aiResponse,
-                color = appColors.textPrimary,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                modifier = Modifier.padding(18.dp)
-            )
+            Column(modifier = Modifier.padding(18.dp)) {
+                Text(
+                    text = aiResponse,
+                    color = appColors.textPrimary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+                if (chatHistory.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(color = appColors.cardBorder)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Conversation Log",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = appColors.textSecondary
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    chatHistory.forEach { entry ->
+                        val isUser = entry.sender == "user"
+                        Text(
+                            text = if (isUser) "You: ${entry.text}" else "Assistant: ${entry.text}",
+                            fontSize = 13.sp,
+                            fontWeight = if (isUser) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isUser) appColors.primary else appColors.textPrimary,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(30.dp))

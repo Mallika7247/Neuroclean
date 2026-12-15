@@ -10,10 +10,12 @@ import {
   User as UserIcon,
   LogOut,
   Bell,
-  Settings
+  Settings,
+  MessageSquareHeart,
+  HelpCircle
 } from 'lucide-react';
 
-export type NavTab = 'dashboard' | 'upload' | 'history' | 'notifications' | 'ai-assistant' | 'profile' | 'settings';
+export type NavTab = 'dashboard' | 'upload' | 'history' | 'notifications' | 'ai-assistant' | 'feedback' | 'help' | 'profile' | 'settings';
 
 interface NavigationProps {
   currentTab: NavTab;
@@ -152,6 +154,8 @@ export const SidebarNav: React.FC<NavigationProps> = ({
     { tab: 'history', label: t.nav.history, icon: <History size={18} /> },
     { tab: 'notifications', label: t.nav.notifications, icon: <Bell size={18} />, badge: unreadCount },
     { tab: 'ai-assistant', label: t.nav.aiAssistant, icon: <Bot size={18} /> },
+    { tab: 'feedback', label: t.nav.feedback, icon: <MessageSquareHeart size={18} /> },
+    { tab: 'help', label: t.nav.help, icon: <HelpCircle size={18} /> },
     { tab: 'profile', label: t.nav.profile, icon: <UserIcon size={18} /> },
     { tab: 'settings', label: t.nav.settings, icon: <Settings size={18} /> }
   ];

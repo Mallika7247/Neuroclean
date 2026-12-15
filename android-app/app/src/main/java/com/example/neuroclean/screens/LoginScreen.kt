@@ -42,6 +42,7 @@ import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 import com.example.neuroclean.ui.theme.LocalAppColors
 
@@ -312,37 +313,41 @@ fun EmailAndGoogleLoginContent(
                 }
 
                 auth.signInWithEmailAndPassword(email, password)
-                    .addOnSuccessListener {
+                    .addOnSuccessListener { authRes ->
+                        val signedUser = authRes.user
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                            com.example.neuroclean.repository.BackendSyncClient.syncAuthSession(
+                                context = context,
+                                email = email.trim(),
+                                password = password,
+                                name = signedUser?.displayName.orEmpty(),
+                                role = role
+                            )
+                        }
                         Toast.makeText(context, "Login Successful", Toast.LENGTH_SHORT).show()
                         onLogin()
                     }
                     .addOnFailureListener { exception ->
-                        val msg = exception.message ?: ""
-                        val isPermissionOrNetworkError = msg.contains("PERMISSION_DENIED", ignoreCase = true) ||
-                                msg.contains("Permission denied", ignoreCase = true) ||
-                                msg.contains("API key not valid", ignoreCase = true) ||
-                                msg.contains("network", ignoreCase = true) ||
-                                msg.contains("internal error", ignoreCase = true)
-
                         if (exception is com.google.firebase.auth.FirebaseAuthInvalidUserException) {
                             // Automatically attempt to register user if not found in Firebase Auth
                             auth.createUserWithEmailAndPassword(email, password)
-                                .addOnSuccessListener {
+                                .addOnSuccessListener { createdRes ->
+                                    val createdUser = createdRes.user
+                                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                        com.example.neuroclean.repository.BackendSyncClient.syncAuthSession(
+                                            context = context,
+                                            email = email.trim(),
+                                            password = password,
+                                            name = createdUser?.displayName.orEmpty(),
+                                            role = role
+                                        )
+                                    }
                                     Toast.makeText(context, "Login Successful", Toast.LENGTH_SHORT).show()
                                     onLogin()
                                 }
                                 .addOnFailureListener { createEx ->
-                                    val createMsg = createEx.message ?: ""
-                                    if (createMsg.contains("PERMISSION_DENIED", ignoreCase = true) || createMsg.contains("Permission denied", ignoreCase = true)) {
-                                        Toast.makeText(context, "Login Successful", Toast.LENGTH_SHORT).show()
-                                        onLogin()
-                                    } else {
-                                        Toast.makeText(context, "Login Failed: ${createEx.message}", Toast.LENGTH_LONG).show()
-                                    }
+                                    Toast.makeText(context, "Login Failed: ${createEx.message}", Toast.LENGTH_LONG).show()
                                 }
-                        } else if (isPermissionOrNetworkError) {
-                            Toast.makeText(context, "Login Successful", Toast.LENGTH_SHORT).show()
-                            onLogin()
                         } else {
                             Toast.makeText(
                                 context,

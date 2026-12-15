@@ -1,21 +1,22 @@
 import React, { useState } from 'react';
 import { NeuroCleanLogo } from '../components/NeuroCleanLogo';
+import { MedicalBackground } from '../components/MedicalBackground';
 import { loginUser, registerUser, forgotPassword } from '../services/api';
 import { User } from '../types';
 import { TranslationBundle } from '../i18n/translations';
 
 interface AuthPagesProps {
-  initialMode?: 'portal' | 'login' | 'register' | 'forgot';
+  initialMode?: 'welcome' | 'portal' | 'login' | 'register' | 'forgot';
   onLoginSuccess: (user: User) => void;
   t: TranslationBundle;
 }
 
 export const AuthPages: React.FC<AuthPagesProps> = ({
-  initialMode = 'portal',
+  initialMode = 'welcome',
   onLoginSuccess,
   t
 }) => {
-  const [mode, setMode] = useState<'portal' | 'login' | 'register' | 'forgot'>(initialMode);
+  const [mode, setMode] = useState<'welcome' | 'portal' | 'login' | 'register' | 'forgot'>(initialMode);
   const [selectedRole, setSelectedRole] = useState<'Doctor' | 'Patient'>('Doctor');
 
   const [name, setName] = useState('');
@@ -87,21 +88,26 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
   return (
     <div
       style={{
+        position: 'relative',
         minHeight: '100vh',
-        backgroundColor: 'var(--bg-main)',
+        backgroundColor: 'transparent',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
         padding: '24px 16px'
       }}
     >
+      <MedicalBackground />
       <div
         className="card"
         style={{
-          maxWidth: 440,
+          position: 'relative',
+          zIndex: 1,
+          maxWidth: 460,
           width: '100%',
           padding: '40px 32px',
-          boxShadow: 'var(--shadow-md)'
+          boxShadow: 'var(--shadow-lg)',
+          borderTop: '4px solid var(--primary-blue)'
         }}
       >
         <div style={{ textAlign: 'center', marginBottom: 28 }}>
@@ -146,9 +152,55 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
           </div>
         )}
 
+        {/* WELCOME SCREEN */}
+        {mode === 'welcome' && (
+          <div style={{ textAlign: 'center' }}>
+            <h3 style={{ fontSize: '1.3rem', fontWeight: 700, color: 'var(--text-dark)', marginBottom: 10 }}>
+              {t.auth.welcomeTitle}
+            </h3>
+            <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: 24 }}>
+              {t.auth.welcomeDesc}
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, textAlign: 'left', marginBottom: 24, padding: 14, borderRadius: 'var(--radius-md)', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-light)', fontSize: '0.84rem', color: 'var(--text-medium)' }}>
+              <div>• Autoencoder MRI &amp; X-Ray denoising preserving anatomy</div>
+              <div>• Body-part detection &amp; brain tumour classification</div>
+              <div>• Permanent scan history, reports &amp; AI Assistant</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setSuccessMsg(null);
+                setMode('portal');
+              }}
+              className="btn-primary"
+              style={{ width: '100%', padding: '12px 18px', fontSize: '1rem' }}
+            >
+              {t.auth.getStarted}
+            </button>
+          </div>
+        )}
+
         {/* PORTAL SELECTION */}
         {mode === 'portal' && (
           <div>
+            <div style={{ marginBottom: 16 }}>
+              <button
+                type="button"
+                onClick={() => setMode('welcome')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--primary-blue)',
+                  fontSize: '0.85rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  padding: 0
+                }}
+              >
+                ← Back to Welcome
+              </button>
+            </div>
             <div style={{ marginBottom: 24, textAlign: 'center' }}>
               <h3 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--text-dark)', marginBottom: 4 }}>
                 {t.auth.selectPortal}
@@ -226,9 +278,12 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
             </div>
 
             <div className="form-group">
-              <label className="form-label">{t.auth.email}</label>
+              <label className="form-label" htmlFor="login-email">{t.auth.email}</label>
               <input
+                id="login-email"
+                name="email"
                 type="email"
+                autoComplete="email"
                 required
                 className="form-input"
                 placeholder="name@hospital.org"
@@ -239,7 +294,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
 
             <div className="form-group">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <label className="form-label" style={{ marginBottom: 0 }}>{t.auth.password}</label>
+                <label className="form-label" htmlFor="login-password" style={{ marginBottom: 0 }}>{t.auth.password}</label>
                 <button
                   type="button"
                   onClick={() => { setError(null); setSuccessMsg(null); setMode('forgot'); }}
@@ -249,7 +304,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
                 </button>
               </div>
               <input
+                id="login-password"
+                name="password"
                 type="password"
+                autoComplete="current-password"
                 required
                 className="form-input"
                 placeholder="••••••••"
@@ -302,9 +360,12 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
             </div>
 
             <div className="form-group">
-              <label className="form-label">{t.auth.fullName}</label>
+              <label className="form-label" htmlFor="register-name">{t.auth.fullName}</label>
               <input
+                id="register-name"
+                name="name"
                 type="text"
+                autoComplete="name"
                 required
                 className="form-input"
                 placeholder={selectedRole === 'Doctor' ? 'Dr. Sarah Jenkins' : 'John Doe'}
@@ -314,9 +375,12 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
             </div>
 
             <div className="form-group">
-              <label className="form-label">{t.auth.email}</label>
+              <label className="form-label" htmlFor="register-email">{t.auth.email}</label>
               <input
+                id="register-email"
+                name="email"
                 type="email"
+                autoComplete="email"
                 required
                 className="form-input"
                 placeholder="name@hospital.org"
@@ -326,9 +390,12 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
             </div>
 
             <div className="form-group">
-              <label className="form-label">{t.auth.password}</label>
+              <label className="form-label" htmlFor="register-password">{t.auth.password}</label>
               <input
+                id="register-password"
+                name="password"
                 type="password"
+                autoComplete="new-password"
                 required
                 className="form-input"
                 placeholder="••••••••"
@@ -338,9 +405,12 @@ export const AuthPages: React.FC<AuthPagesProps> = ({
             </div>
 
             <div className="form-group">
-              <label className="form-label">{t.auth.confirmPassword}</label>
+              <label className="form-label" htmlFor="register-confirm-password">{t.auth.confirmPassword}</label>
               <input
+                id="register-confirm-password"
+                name="confirmPassword"
                 type="password"
+                autoComplete="new-password"
                 required
                 className="form-input"
                 placeholder="••••••••"

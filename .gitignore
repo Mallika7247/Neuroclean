@@ -98,6 +98,9 @@ Thumbs.db
 # --- Backend Uploads & User Scan Storage ---
 backend/storage/
 backend/uploads/
+backend/database/neuroclean.json
 **/storage/users/
 **/scans/
 backend/scratch/
+.keras_cache/
+**/.keras_cache/

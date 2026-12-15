@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { UploadCloud, FileCheck, AlertCircle, ArrowRight } from 'lucide-react';
 import { ScanRecord, ScanType } from '../types';
 import { uploadScanFile } from '../services/api';
@@ -6,10 +6,12 @@ import { TranslationBundle, TRANSLATIONS } from '../i18n/translations';
 
 interface UploadScanPageProps {
   onScanComplete: (scan: ScanRecord) => void;
+  onUploadFailed?: () => void;
   t?: TranslationBundle;
 }
 
-export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete, t = TRANSLATIONS.en }) => {
+export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete, onUploadFailed, t = TRANSLATIONS.en }) => {
+  const requestKeyRef = useRef<string>('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [fileSize, setFileSize] = useState<string | null>(null);
@@ -52,6 +54,7 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete, 
             return;
           }
           setSelectedFile(file);
+          requestKeyRef.current = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
           setFileName(file.name);
           setFileSize((file.size / (1024 * 1024)).toFixed(2) + ' MB');
           setPreviewUrl(dataUrl);
@@ -78,7 +81,7 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete, 
     setProcessingStatus(t.upload.processing);
 
     try {
-      const result = await uploadScanFile(selectedFile, scanType, '');
+      const result = await uploadScanFile(selectedFile, scanType, '', requestKeyRef.current || undefined);
       setIsAnalyzing(false);
       setProcessingStatus(null);
       onScanComplete(result);
@@ -86,6 +89,9 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete, 
       setIsAnalyzing(false);
       setProcessingStatus(null);
       setErrorMsg(err.message || t.upload.invalidImageError);
+      if (err?.persistedFailedScan) {
+        onUploadFailed?.();
+      }
     }
   };
 
@@ -118,17 +124,18 @@ export const UploadScanPage: React.FC<UploadScanPageProps> = ({ onScanComplete, 
         </div>
       )}
 
-      <div className="card">
+      <div className="card" style={{ borderColor: 'var(--primary-border)' }}>
         {/* UPLOAD AREA */}
         <div
           style={{
-            border: '2px dashed var(--primary-border)',
-            backgroundColor: 'var(--primary-light)',
+            border: '2px dashed var(--accent-cyan)',
+            background: 'var(--gradient-surface-accent)',
             borderRadius: 'var(--radius-lg)',
             padding: '44px 24px',
             textAlign: 'center',
             cursor: 'pointer',
-            transition: 'all 0.15s ease'
+            transition: 'all 0.2s ease',
+            boxShadow: 'inset 0 0 24px rgba(14, 165, 233, 0.05)'
           }}
           onClick={() => document.getElementById('file-upload-input')?.click()}
         >

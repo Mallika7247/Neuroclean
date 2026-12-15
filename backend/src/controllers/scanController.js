@@ -12,11 +12,7 @@ const scanController = {
       const role = user?.role || req.user.role || 'Patient';
       if (role === 'Doctor') {
         const scans = ScanDB.findClinicalForDoctor(req.user.id);
-        return res.json({
-          totalScans: scans.length,
-          mriScans: scans.filter(s => s.scanType === 'MRI').length,
-          xrayScans: scans.filter(s => s.scanType === 'X-Ray' || s.scanType === 'XRAY').length
-        });
+        return res.json(ScanDB.computeStats(scans));
       }
       const stats = ScanDB.getStatsByUserId(req.user.id);
       res.json(stats);
@@ -62,6 +58,14 @@ const scanController = {
       }
 
       tempFilePath = req.file.path;
+      const clientRequestId = (req.headers['idempotency-key'] || req.body.clientRequestId || '').toString().trim() || null;
+      if (clientRequestId) {
+        const existingScan = ScanDB.findByRequestId(req.user.id, clientRequestId);
+        if (existingScan) {
+          return res.status(200).json(existingScan);
+        }
+      }
+
       const userScanType = req.body.scanType || null;
       const userBodyPart = req.body.bodyPart || null;
 
@@ -76,7 +80,41 @@ const scanController = {
         bodyPart: userBodyPart
       });
 
-      if (!aiResult.isValidMedicalScan || aiResult.processingStatus === 'REJECTED' || aiResult.processingStatus === 'FAILED') {
+      const owner = UserDB.findById(req.user.id);
+      const processingTimeMs = aiResult.processingTimeMs ?? (Date.now() - reqStart);
+
+      if (aiResult.processingStatus === 'FAILED') {
+        // Persist genuine processing failures cleanly for troubleshooting instead of silently losing the attempt
+        const failedRecord = ScanDB.create({
+          id: scanId,
+          userId: req.user.id,
+          clientRequestId,
+          patientName: owner?.name || req.user.name,
+          shareWithDoctor: owner?.preferences?.shareWithDoctor !== false,
+          scanType: aiResult.scanType || userScanType || 'MRI',
+          detectedBodyPart: aiResult.bodyPart || userBodyPart || 'Unspecified',
+          originalImageUrl: `/api/scans/${scanId}/file/original`,
+          denoisedImageUrl: null,
+          denoisingStatus: 'FAILED',
+          denoisingError: aiResult.statusMessage || 'AI service processing failed.',
+          processingTimeMs,
+          tumourStatus: 'Processing Failed',
+          diseaseName: 'Processing Failed',
+          confidence: 0,
+          reportUrl: null,
+          processingStatus: 'FAILED',
+          errorMessage: aiResult.statusMessage || 'AI service processing failed.',
+          notes: aiResult.statusMessage || 'AI service processing failed.'
+        });
+        return res.status(502).json({
+          error: aiResult.statusMessage || 'AI scan processing failed. Saved failed scan record for troubleshooting.',
+          statusMessage: aiResult.statusMessage || 'AI scan processing failed.',
+          processingStatus: 'FAILED',
+          scan: failedRecord
+        });
+      }
+
+      if (!aiResult.isValidMedicalScan || aiResult.processingStatus === 'REJECTED') {
         deleteScanStorage(req.user.id, scanId);
         const msg = aiResult.statusMessage || 'please upload valid image';
         return res.status(400).json({
@@ -111,13 +149,12 @@ const scanController = {
         heatmapUrl = `/api/scans/${scanId}/file/heatmap`;
       }
 
-      const owner = UserDB.findById(req.user.id);
-      const processingTimeMs = aiResult.processingTimeMs ?? (Date.now() - reqStart);
-
       const scanRecord = ScanDB.create({
         id: scanId,
         userId: req.user.id,
+        clientRequestId,
         patientName: owner?.name || req.user.name,
+        shareWithDoctor: owner?.preferences?.shareWithDoctor !== false,
         scanType: aiResult.scanType || 'MRI',
         detectedBodyPart: aiResult.bodyPart || 'Unknown',
         bodyPartConfidence: aiResult.bodyPartConfidence ?? 0.0,
@@ -183,6 +220,117 @@ const scanController = {
     }
   },
 
+  syncScan: (req, res) => {
+    const tempFiles = [];
+    try {
+      const files = req.files || {};
+      const origFile = Array.isArray(files.original) ? files.original[0] : null;
+      const denFile = Array.isArray(files.denoised) ? files.denoised[0] : null;
+      const hiFile = Array.isArray(files.highlighted) ? files.highlighted[0] : null;
+      [origFile, denFile, hiFile].forEach(f => {
+        if (f && f.path) tempFiles.push(f.path);
+      });
+
+      const clientRequestId = (req.headers['idempotency-key'] || req.body.clientRequestId || req.body.reportId || '').toString().trim() || null;
+      if (clientRequestId) {
+        const existingScan = ScanDB.findByRequestId(req.user.id, clientRequestId) || ScanDB.findByIdAndUser(clientRequestId, req.user.id, req.user.role || 'Patient');
+        if (existingScan) {
+          return res.status(200).json(existingScan);
+        }
+      }
+
+      const safeScanId = (req.body.reportId || `scn_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`)
+        .toString()
+        .replace(/[^a-zA-Z0-9._-]/g, '_');
+      if (ScanDB.findById(safeScanId)) {
+        const owned = ScanDB.findByIdAndUser(safeScanId, req.user.id, req.user.role || 'Patient');
+        if (owned) return res.status(200).json(owned);
+        return res.status(409).json({ error: 'Scan ID conflict.' });
+      }
+
+      if (origFile) {
+        const ext = path.extname(origFile.originalname || '') || '.png';
+        saveFileFromPath(req.user.id, safeScanId, `original${ext}`, origFile.path);
+      }
+
+      let denoisedUrl = null;
+      if (denFile) {
+        saveFileFromPath(req.user.id, safeScanId, 'denoised.png', denFile.path);
+        denoisedUrl = `/api/scans/${safeScanId}/file/denoised`;
+      }
+
+      let highlightedUrl = null;
+      if (hiFile) {
+        saveFileFromPath(req.user.id, safeScanId, 'highlighted.png', hiFile.path);
+        highlightedUrl = `/api/scans/${safeScanId}/file/highlighted`;
+      }
+
+      const owner = UserDB.findById(req.user.id);
+      const processingStatus = (req.body.processingStatus || 'COMPLETED').toString().toUpperCase() === 'FAILED' ? 'FAILED' : 'COMPLETED';
+      const parsedConf = req.body.confidence !== undefined && req.body.confidence !== '' ? Number(req.body.confidence) : 0;
+      const parsedPsnr = req.body.psnr !== undefined && req.body.psnr !== '' ? Number(req.body.psnr) : null;
+      const parsedSsim = req.body.ssim !== undefined && req.body.ssim !== '' ? Number(req.body.ssim) : null;
+
+      const scanRecord = ScanDB.create({
+        id: safeScanId,
+        userId: req.user.id,
+        clientRequestId: clientRequestId || safeScanId,
+        patientName: owner?.name || req.user.name,
+        shareWithDoctor: owner?.preferences?.shareWithDoctor !== false,
+        scanType: req.body.scanType || 'MRI',
+        detectedBodyPart: req.body.bodyPart || 'Brain',
+        bodyPartConfidence: req.body.bodyPartConfidence ? Number(req.body.bodyPartConfidence) : null,
+        originalImageUrl: origFile ? `/api/scans/${safeScanId}/file/original` : null,
+        denoisedImageUrl: denoisedUrl,
+        highlightedImageUrl: highlightedUrl,
+        denoisingStatus: req.body.denoisingStatus || (denoisedUrl ? 'COMPLETED' : 'FAILED'),
+        denoisingError: req.body.errorMessage || null,
+        processingTimeMs: req.body.processingTimeMs ? Number(req.body.processingTimeMs) : null,
+        localizationAvailable: Boolean(highlightedUrl),
+        localizationStatus: highlightedUrl ? 'GRAD_CAM' : 'NOT_APPLICABLE',
+        localizationMethod: highlightedUrl ? 'Grad-CAM (Android TFLite)' : 'NONE',
+        tumourStatus: req.body.predictionResult || 'Analysis Complete',
+        diseaseName: req.body.predictionResult || 'Analysis Complete',
+        tumourConfidence: Number.isFinite(parsedConf) ? parsedConf : 0,
+        confidence: Number.isFinite(parsedConf) ? parsedConf : 0,
+        severity: req.body.severity || 'Low',
+        affectedRegion: req.body.brainRegion || 'Anatomical Region',
+        psnr: Number.isFinite(parsedPsnr) ? parsedPsnr : null,
+        ssim: Number.isFinite(parsedSsim) ? parsedSsim : null,
+        reportUrl: processingStatus === 'COMPLETED' ? `/api/scans/${safeScanId}/file/report` : null,
+        processingStatus,
+        errorMessage: req.body.errorMessage || null,
+        notes: req.body.notes || 'Synchronized from NeuroClean Android app'
+      });
+
+      if (processingStatus === 'COMPLETED') {
+        saveScanReport(scanRecord, owner || req.user);
+      }
+
+      const prefs = { ...DEFAULT_PREFERENCES, ...(owner?.preferences || {}) };
+      if (prefs.notificationsEnabled !== false && prefs.scanCompletionAlerts !== false && processingStatus === 'COMPLETED') {
+        NotificationDB.create({
+          userId: req.user.id,
+          type: 'SCAN_COMPLETE',
+          scanId: safeScanId,
+          title: 'Scan Synchronized',
+          message: `${scanRecord.detectedBodyPart} ${scanRecord.scanType} (${scanRecord.diseaseName}) synchronized from mobile workstation.`
+        });
+      }
+
+      res.status(201).json(scanRecord);
+    } catch (err) {
+      console.error('[Sync Scan Error]:', err);
+      res.status(500).json({ error: err.message || 'Scan sync failed.' });
+    } finally {
+      tempFiles.forEach(p => {
+        if (p && fs.existsSync(p)) {
+          try { fs.unlinkSync(p); } catch (e) {}
+        }
+      });
+    }
+  },
+
   getFile: (req, res) => {
     try {
       const user = UserDB.findById(req.user.id);
@@ -198,12 +346,16 @@ const scanController = {
       const userStorageDir = path.join(__dirname, '../../storage/users', ownerId, 'scans', scan.id);
 
       if (fileType === 'report') {
+        if (req.query.download === '1' || req.query.download === 'true') {
+          res.setHeader('Content-Disposition', `attachment; filename="NeuroClean_Report_${scan.id}.html"`);
+        }
         const reportPath = path.join(userStorageDir, 'report.html');
         if (fs.existsSync(reportPath)) {
           return res.sendFile(reportPath);
         } else {
           const owner = UserDB.findById(ownerId) || req.user;
           const html = generateScanReportHTML(scan, owner);
+          res.type('text/html');
           return res.send(html);
         }
       }

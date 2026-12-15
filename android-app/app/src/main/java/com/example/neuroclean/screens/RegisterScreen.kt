@@ -29,6 +29,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.example.neuroclean.ui.theme.LocalAppColors
+import kotlinx.coroutines.launch
 
 @Composable
 fun SimpleField(value: String, onChange: (String) -> Unit, label: String) {
@@ -151,6 +152,15 @@ fun RegisterScreen(role: String = "", onCreate: () -> Unit, onBack: () -> Unit) 
                     isLoading = true
                     auth.createUserWithEmailAndPassword(email, pass)
                         .addOnSuccessListener { authResult ->
+                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                com.example.neuroclean.repository.BackendSyncClient.syncAuthSession(
+                                    context = context,
+                                    email = email.trim(),
+                                    password = pass,
+                                    name = name.trim(),
+                                    role = role.ifBlank { "Patient" }
+                                )
+                            }
                             val uid = authResult.user?.uid ?: ""
                             val now = Timestamp.now()
 

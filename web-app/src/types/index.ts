@@ -70,8 +70,35 @@ export interface ScanRecord {
   tumourRegion?: TumourRegion | null;
   reportUrl?: string;
   processingStatus?: ProcessingStatus | string;
+  errorMessage?: string | null;
   aiModelVersion?: string;
   notes?: string;
+}
+
+export interface ScanStats {
+  totalScans: number;
+  totalReports?: number;
+  completedScans?: number;
+  failedScans?: number;
+  mriScans: number;
+  xrayScans: number;
+  tumourCounts?: {
+    glioma: number;
+    meningioma: number;
+    pituitary: number;
+    noTumor: number;
+  };
+}
+
+export interface FeedbackItem {
+  id: string;
+  userId: string;
+  userName?: string;
+  userRole?: string;
+  category: string;
+  rating: number;
+  message: string;
+  createdAt: string;
 }
 
 export interface User {
@@ -83,11 +110,7 @@ export interface User {
   specialization?: string;
   preferences?: UserPreferences;
   createdAt?: string;
-  stats?: {
-    totalScans: number;
-    mriScans: number;
-    xrayScans: number;
-  };
+  stats?: ScanStats;
 }
 
 export interface AssistantMessage {
@@ -96,6 +119,5 @@ export interface AssistantMessage {
   text: string;
   timestamp: string;
   category?: string;
-  provider?: string;
   disclaimer?: string;
 }

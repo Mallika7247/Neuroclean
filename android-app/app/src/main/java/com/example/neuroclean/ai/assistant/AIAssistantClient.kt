@@ -83,9 +83,13 @@ object AIAssistantClient {
         candidateUrls.add(BACKEND_URL_EMULATOR)
         candidateUrls.add(BACKEND_URL_LOCAL)
 
+        val jwtToken = if (context != null) {
+            com.example.neuroclean.repository.BackendSyncClient.getToken(context)
+        } else ""
+
         val payloadStr = jsonPayload.toString()
         for (url in candidateUrls.distinct()) {
-            val response = tryPostRequest(url, payloadStr)
+            val response = tryPostRequest(url, payloadStr, jwtToken)
             if (response != null) {
                 return@withContext response
             }
@@ -94,7 +98,7 @@ object AIAssistantClient {
         "NeuroClean AI Assistant is currently unavailable. Please verify the NeuroClean backend/AI services are running (ports 5000 & 8000) and GEMINI_API_KEY is configured."
     }
 
-    private fun tryPostRequest(urlString: String, jsonInput: String): String? {
+    private fun tryPostRequest(urlString: String, jsonInput: String, jwtToken: String = ""): String? {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL(urlString)
@@ -102,6 +106,9 @@ object AIAssistantClient {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "application/json")
+                if (jwtToken.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer $jwtToken")
+                }
                 connectTimeout = 5000
                 readTimeout = 20000
                 doOutput = true

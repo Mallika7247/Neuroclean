@@ -85,7 +85,14 @@ export const ResultPage: React.FC<ResultPageProps> = ({
       </div>
 
       {/* MAIN DIAGNOSTIC CLASSIFICATION CARD */}
-      <div className="card">
+      <div
+        className="card"
+        style={{
+          background: 'var(--gradient-surface-accent)',
+          borderColor: 'var(--primary-border)',
+          borderLeft: '4px solid var(--accent-teal)'
+        }}
+      >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 16 }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>

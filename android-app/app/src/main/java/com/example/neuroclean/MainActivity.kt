@@ -416,6 +416,7 @@ fun NeuroCleanApp(initialNotificationTarget: String? = null) {
                 onHelp = { navigate("help") },
                 onSettings = { navigate("settings") },
                 onLogout = {
+                    com.example.neuroclean.repository.BackendSyncClient.clearSession(context)
                     FirebaseAuth.getInstance().signOut()
                     navStack.clear()
                     navStack.add("welcome")
@@ -432,6 +433,7 @@ fun NeuroCleanApp(initialNotificationTarget: String? = null) {
                 onHelp = { navigate("help") },
                 onSettings = { navigate("settings") },
                 onLogout = {
+                    com.example.neuroclean.repository.BackendSyncClient.clearSession(context)
                     FirebaseAuth.getInstance().signOut()
                     navStack.clear()
                     navStack.add("welcome")
@@ -630,9 +632,23 @@ fun NeuroCleanApp(initialNotificationTarget: String? = null) {
                 onBack = { popBackStack() }
             )
 
-            "help" -> HelpCenterScreen(
-                onBack = { popBackStack() }
-            )
+            "help" -> {
+                val helpCtx = if (predictionValue.isNotBlank() && detectedBodyPartValue.isNotBlank()) {
+                    mapOf(
+                        "bodyPart" to detectedBodyPartValue,
+                        "scanType" to if (detectedBodyPartValue.equals("Brain", true)) "MRI" else "X-Ray",
+                        "diseaseName" to predictionValue,
+                        "confidence" to confidenceValue,
+                        "denoisingStatus" to if (denoisedBitmap != null) "COMPLETED" else "FAILED",
+                        "psnr" to (psnrValue ?: "N/A"),
+                        "ssim" to (ssimValue ?: "N/A")
+                    )
+                } else null
+                HelpCenterScreen(
+                    resultContext = helpCtx,
+                    onBack = { popBackStack() }
+                )
+            }
 
             "settings" -> SettingsScreen(
                 isDarkTheme = isDarkTheme,
@@ -644,6 +660,7 @@ fun NeuroCleanApp(initialNotificationTarget: String? = null) {
                 onOpenHelp = { navigate("help") },
                 onBack = { popBackStack() },
                 onLogout = {
+                    com.example.neuroclean.repository.BackendSyncClient.clearSession(context)
                     FirebaseAuth.getInstance().signOut()
                     navStack.clear()
                     navStack.add("welcome")

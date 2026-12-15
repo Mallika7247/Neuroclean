@@ -1,10 +1,11 @@
 /* NeuroClean Medical Design System */
 
 :root {
-  /* Color Tokens - Clinical White & Blue (Default Light) */
-  --bg-main: #F8FAFC;
-  --bg-surface: #FFFFFF;
-  --bg-subtle: #F1F5F9;
+  /* Color Tokens - Clinical White, Soft Blue, Cyan & Teal */
+  --bg-main: #F4F9FE;
+  --bg-surface: rgba(255, 255, 255, 0.92);
+  --bg-surface-solid: #FFFFFF;
+  --bg-subtle: #EAF4FB;
 
   --primary-blue: #0284C7;
   --primary-hover: #0369A1;
@@ -12,12 +13,19 @@
   --primary-light: #E0F2FE;
   --primary-border: #BAE6FD;
 
+  --accent-cyan: #06B6D4;
+  --accent-cyan-light: #ECFEFF;
+  --accent-teal: #0D9488;
+  --accent-teal-light: #CCFBF1;
+  --gradient-medical: linear-gradient(135deg, #0284C7 0%, #0EA5E9 52%, #0D9488 100%);
+  --gradient-surface-accent: linear-gradient(135deg, rgba(224, 242, 254, 0.72) 0%, rgba(236, 254, 255, 0.68) 100%);
+
   --text-dark: #0F172A;
   --text-medium: #334155;
   --text-muted: #64748B;
   --text-light: #94A3B8;
 
-  --border-light: #E2E8F0;
+  --border-light: rgba(186, 230, 253, 0.75);
   --border-focus: #38BDF8;
 
   /* Status Colors */
@@ -33,19 +41,19 @@
   --status-danger-text: #991B1B;
   --status-danger-border: #FECACA;
 
-  --info-banner-bg: #EFF6FF;
-  --info-banner-border: #BFDBFE;
-  --info-banner-text: #1E40AF;
+  --info-banner-bg: #ECFEFF;
+  --info-banner-border: #A5F3FC;
+  --info-banner-text: #0E7490;
 
   /* Shadows */
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.03);
-  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.04), 0 2px 4px -2px rgba(0, 0, 0, 0.03);
-  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.05), 0 4px 6px -4px rgba(0, 0, 0, 0.02);
+  --shadow-sm: 0 2px 6px rgba(2, 132, 199, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-md: 0 8px 20px -4px rgba(2, 132, 199, 0.08), 0 2px 6px -2px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 16px 32px -6px rgba(2, 132, 199, 0.12), 0 4px 12px -4px rgba(15, 23, 42, 0.05);
 
   /* Radius */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
   --radius-full: 9999px;
 
   /* Fonts */
@@ -54,7 +62,8 @@
 
 [data-theme="dark"] {
   --bg-main: #0B1120;
-  --bg-surface: #111827;
+  --bg-surface: rgba(17, 24, 39, 0.92);
+  --bg-surface-solid: #111827;
   --bg-subtle: #1E293B;
 
   --primary-blue: #38BDF8;
@@ -62,6 +71,12 @@
   --primary-active: #0284C7;
   --primary-light: #0C4A6E;
   --primary-border: #0369A1;
+  --accent-cyan: #22D3EE;
+  --accent-cyan-light: #083344;
+  --accent-teal: #2DD4BF;
+  --accent-teal-light: #134E4A;
+  --gradient-medical: linear-gradient(135deg, #0284C7 0%, #0EA5E9 55%, #0D9488 100%);
+  --gradient-surface-accent: linear-gradient(135deg, rgba(12, 74, 110, 0.45) 0%, rgba(19, 78, 74, 0.4) 100%);
 
   --text-dark: #F8FAFC;
   --text-medium: #E2E8F0;
@@ -100,10 +115,16 @@
 
 body {
   font-family: var(--font-sans);
+  background: linear-gradient(160deg, #FFFFFF 0%, #F0F9FF 48%, #ECFEFF 100%);
   background-color: var(--bg-main);
   color: var(--text-dark);
-  line-height: 1.5;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+}
+
+[data-theme="dark"] body {
+  background: linear-gradient(160deg, #0B1120 0%, #0F172A 60%, #082F49 100%);
 }
 
 button {
@@ -129,11 +150,16 @@ input, select, textarea {
 
 .sidebar-nav {
   width: 260px;
-  background: var(--bg-surface);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(12px);
   border-right: 1px solid var(--border-light);
   display: flex;
   flex-direction: column;
   padding: 24px 16px;
+}
+
+[data-theme="dark"] .sidebar-nav {
+  background: rgba(17, 24, 39, 0.88);
 }
 
 .content-area {
@@ -146,34 +172,44 @@ input, select, textarea {
 
 .card {
   background: var(--bg-surface);
+  backdrop-filter: blur(10px);
   border: 1px solid var(--border-light);
   border-radius: var(--radius-lg);
   padding: 24px;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-md);
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
 }
 
 .btn-primary {
-  background-color: var(--primary-blue);
+  background: var(--gradient-medical);
   color: #FFFFFF;
   border: none;
   border-radius: var(--radius-md);
   padding: 10px 20px;
-  font-weight: 500;
+  font-weight: 600;
   font-size: 0.95rem;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  transition: background-color 0.15s ease;
+  box-shadow: 0 4px 12px rgba(2, 132, 199, 0.22);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
 }
 
 [data-theme="dark"] .btn-primary {
-  color: #0B1120;
+  color: #FFFFFF;
   font-weight: 600;
 }
 
-.btn-primary:hover {
-  background-color: var(--primary-hover);
+.btn-primary:hover:not(:disabled) {
+  filter: brightness(1.04);
+  box-shadow: 0 6px 16px rgba(2, 132, 199, 0.28);
+  transform: translateY(-1px);
+}
+
+.btn-primary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .btn-secondary {
@@ -281,13 +317,22 @@ input, select, textarea {
 
 /* Topbar Header */
 .topbar {
-  height: 64px;
-  background: var(--bg-surface);
+  height: 66px;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border-light);
+  box-shadow: 0 2px 10px rgba(2, 132, 199, 0.04);
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 32px;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+[data-theme="dark"] .topbar {
+  background: rgba(17, 24, 39, 0.88);
 }
 
 .brand-logo {
@@ -327,5 +372,183 @@ input, select, textarea {
   }
   .topbar {
     padding: 0 16px;
+  }
+}
+
+/* ============================================================================
+   Animated MRI & Medical AI Background System
+   ============================================================================ */
+.medical-bg-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+}
+
+.medical-glow {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(72px);
+  will-change: transform;
+}
+
+.medical-glow-blue {
+  width: 520px;
+  height: 520px;
+  top: -140px;
+  right: -120px;
+  background: radial-gradient(circle, rgba(14, 165, 233, 0.16) 0%, rgba(2, 132, 199, 0) 70%);
+  animation: ncFloatSlow 28s ease-in-out infinite alternate;
+}
+
+.medical-glow-cyan {
+  width: 440px;
+  height: 440px;
+  bottom: -140px;
+  left: -100px;
+  background: radial-gradient(circle, rgba(6, 182, 212, 0.14) 0%, rgba(6, 182, 212, 0) 70%);
+  animation: ncFloatSlowAlt 34s ease-in-out infinite alternate;
+}
+
+.medical-glow-teal {
+  width: 360px;
+  height: 360px;
+  top: 40%;
+  left: 36%;
+  background: radial-gradient(circle, rgba(13, 148, 136, 0.08) 0%, rgba(13, 148, 136, 0) 72%);
+  animation: ncPulseSoft 18s ease-in-out infinite;
+}
+
+.medical-dot-grid {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(2, 132, 199, 0.12) 1px, transparent 1px);
+  background-size: 32px 32px;
+  opacity: 0.42;
+}
+
+.medical-scan-beam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 120px;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 182, 212, 0) 0%,
+    rgba(14, 165, 233, 0.05) 50%,
+    rgba(13, 148, 136, 0) 100%
+  );
+  animation: ncScanSweep 16s linear infinite;
+  will-change: transform;
+}
+
+.medical-mri-rig {
+  position: absolute;
+  color: #0284C7;
+  opacity: 0.22;
+}
+
+[data-theme="dark"] .medical-mri-rig {
+  color: #38BDF8;
+  opacity: 0.12;
+}
+
+.medical-mri-rig-right {
+  width: 420px;
+  height: 420px;
+  top: 72px;
+  right: -70px;
+  animation: ncBreathe 18s ease-in-out infinite;
+}
+
+.medical-mri-rig-left {
+  width: 260px;
+  height: 260px;
+  bottom: 36px;
+  left: 48px;
+}
+
+.medical-mri-svg {
+  width: 100%;
+  height: 100%;
+  animation: ncRotateSlow 64s linear infinite;
+  transform-origin: center;
+}
+
+.medical-mri-svg-slow {
+  width: 100%;
+  height: 100%;
+  animation: ncRotateReverse 80s linear infinite;
+  transform-origin: center;
+}
+
+.medical-particle {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(14, 165, 233, 0.45) 0%, rgba(13, 148, 136, 0.08) 70%);
+  box-shadow: 0 0 12px rgba(6, 182, 212, 0.25);
+  animation: ncParticleDrift 22s ease-in-out infinite alternate;
+}
+
+.medical-particle.p1 { width: 8px; height: 8px; top: 18%; left: 22%; animation-duration: 18s; }
+.medical-particle.p2 { width: 6px; height: 6px; top: 64%; left: 14%; animation-duration: 24s; animation-delay: -6s; }
+.medical-particle.p3 { width: 10px; height: 10px; top: 28%; left: 74%; animation-duration: 21s; animation-delay: -11s; }
+.medical-particle.p4 { width: 7px; height: 7px; top: 78%; left: 66%; animation-duration: 26s; animation-delay: -4s; }
+.medical-particle.p5 { width: 5px; height: 5px; top: 46%; left: 88%; animation-duration: 19s; animation-delay: -9s; }
+
+@keyframes ncFloatSlow {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(-40px, 32px, 0) scale(1.06); }
+}
+
+@keyframes ncFloatSlowAlt {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(42px, -28px, 0) scale(1.08); }
+}
+
+@keyframes ncPulseSoft {
+  0%, 100% { transform: scale(0.96); opacity: 0.7; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+
+@keyframes ncScanSweep {
+  0% { transform: translateY(-16vh); }
+  100% { transform: translateY(112vh); }
+}
+
+@keyframes ncRotateSlow {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes ncRotateReverse {
+  0% { transform: rotate(360deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes ncBreathe {
+  0%, 100% { transform: scale(0.98); }
+  50% { transform: scale(1.03); }
+}
+
+@keyframes ncParticleDrift {
+  0% { transform: translate3d(0, 0, 0); opacity: 0.35; }
+  50% { opacity: 0.75; }
+  100% { transform: translate3d(24px, -34px, 0); opacity: 0.4; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .medical-glow,
+  .medical-scan-beam,
+  .medical-mri-rig,
+  .medical-mri-svg,
+  .medical-mri-svg-slow,
+  .medical-particle {
+    animation: none !important;
+    transition: none !important;
+  }
+  .btn-primary {
+    transition: none !important;
   }
 }

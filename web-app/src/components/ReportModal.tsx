@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ScanRecord, User } from '../types';
+import { downloadScanFileWithAuth } from '../services/api';
 import { NeuroCleanLogo } from './NeuroCleanLogo';
-import { Printer, X } from 'lucide-react';
+import { Download, Printer, X } from 'lucide-react';
 
 interface ReportModalProps {
   scan: ScanRecord;
@@ -10,8 +11,19 @@ interface ReportModalProps {
 }
 
 export const ReportModal: React.FC<ReportModalProps> = ({ scan, user, onClose }) => {
+  const [downloadErr, setDownloadErr] = useState<string | null>(null);
+
   const handlePrint = () => {
     window.print();
+  };
+
+  const handleDownloadSaved = async () => {
+    setDownloadErr(null);
+    try {
+      await downloadScanFileWithAuth(scan.id, 'report', `NeuroClean_Report_${scan.id}.html`);
+    } catch (err: any) {
+      setDownloadErr(err?.message || 'Failed to download saved report.');
+    }
   };
 
   const hasDenoised = Boolean(scan.denoisedImageUrl);
@@ -66,20 +78,35 @@ export const ReportModal: React.FC<ReportModalProps> = ({ scan, user, onClose })
             justifyContent: 'space-between',
             alignItems: 'center',
             marginBottom: 24,
-            borderBottom: '1px solid var(--border-light)',
-            paddingBottom: 16
+            borderTop: '4px solid var(--primary-blue)',
+            borderBottom: '1px solid var(--primary-border)',
+            background: 'var(--gradient-surface-accent)',
+            borderRadius: 'var(--radius-md) var(--radius-md) 0 0',
+            padding: '12px 16px'
           }}
         >
-          <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+          <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--primary-blue)', letterSpacing: '0.03em' }}>
             CLINICAL DIAGNOSTIC SCAN REPORT
           </span>
           <div style={{ display: 'flex', gap: 10 }}>
+            {scan.reportUrl && (
+              <button onClick={handleDownloadSaved} className="btn-primary" style={{ padding: '6px 14px', fontSize: '0.85rem' }}>
+                <Download size={16} />
+                Download Report
+              </button>
+            )}
             <button onClick={handlePrint} className="btn-outline" style={{ padding: '6px 14px', fontSize: '0.85rem' }}>
               <Printer size={16} />
               Print / Save PDF
             </button>
           </div>
         </div>
+
+        {downloadErr && (
+          <div style={{ marginBottom: 14, padding: '8px 12px', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--status-danger-bg)', color: 'var(--status-danger-text)', fontSize: '0.84rem' }}>
+            {downloadErr}
+          </div>
+        )}
 
         {/* REPORT CONTENT AREA */}
         <div id="printable-report" style={{ color: 'var(--text-dark)' }}>

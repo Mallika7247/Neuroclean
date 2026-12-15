@@ -75,10 +75,11 @@ fun NotificationScreen(
     var notifications by remember { mutableStateOf<List<NotificationModel>>(emptyList()) }
     var isLoadingNotifications by remember { mutableStateOf(true) }
 
-    // Real-Time Firestore Snapshot Listener scoped strictly to the signed-in user
+    // Real-Time Firestore Snapshot Listener + Local persistent fallback
     DisposableEffect(userId) {
+        val localNotifs = com.example.neuroclean.repository.LocalScanStore.getNotificationsForUser(context, userId)
+        notifications = localNotifs
         if (currentUser == null) {
-            notifications = emptyList()
             isLoadingNotifications = false
             return@DisposableEffect onDispose {}
         }
@@ -86,6 +87,7 @@ fun NotificationScreen(
             .whereEqualTo("userId", userId)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    notifications = com.example.neuroclean.repository.LocalScanStore.getNotificationsForUser(context, userId)
                     isLoadingNotifications = false
                     return@addSnapshotListener
                 }
@@ -107,9 +109,11 @@ fun NotificationScreen(
                         } catch (e: Exception) {
                             null
                         }
-                    }.sortedByDescending { it.timestamp.seconds }
-
-                    notifications = list
+                    }
+                    val mergedById = LinkedHashMap<String, NotificationModel>()
+                    com.example.neuroclean.repository.LocalScanStore.getNotificationsForUser(context, userId).forEach { mergedById[it.id] = it }
+                    list.forEach { mergedById[it.id] = it }
+                    notifications = mergedById.values.sortedByDescending { it.timestamp.seconds }
                     isLoadingNotifications = false
                 }
             }
@@ -238,13 +242,17 @@ fun NotificationScreen(
                 isLoading = isLoadingNotifications,
                 onMarkAllRead = {
                     notifications.filter { !it.isRead }.forEach { notif ->
+                        com.example.neuroclean.repository.LocalScanStore.markNotificationRead(context, userId, notif.id)
                         firestore.collection("notifications").document(notif.id).update("isRead", true)
                     }
+                    notifications = notifications.map { it.copy(isRead = true) }
                     Toast.makeText(context, "All notifications marked as read.", Toast.LENGTH_SHORT).show()
                 },
                 onItemClick = { notif ->
                     if (!notif.isRead) {
+                        com.example.neuroclean.repository.LocalScanStore.markNotificationRead(context, userId, notif.id)
                         firestore.collection("notifications").document(notif.id).update("isRead", true)
+                        notifications = notifications.map { if (it.id == notif.id) it.copy(isRead = true) else it }
                     }
                 },
                 onDeleteNotification = { notif ->

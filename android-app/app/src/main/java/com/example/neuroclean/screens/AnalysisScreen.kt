@@ -134,6 +134,32 @@ fun AnalysisScreen(
         val executionResult = com.example.neuroclean.ai.manager.AIManager.analyze(context, scanType, bodyPart, selectedImageUri)
 
         if (executionResult is com.example.neuroclean.ai.manager.MedicalAnalysisExecutionResult.Unsupported) {
+            val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: "guest_user"
+            val failId = "report_fail_${System.currentTimeMillis()}"
+            val failTime = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.example.neuroclean.repository.LocalScanStore.saveScan(
+                    context = context,
+                    userId = uid,
+                    item = MedicalReportItem(
+                        reportId = failId,
+                        patientName = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.displayName ?: "User",
+                        patientId = uid.take(8),
+                        dateTime = failTime,
+                        predictionResult = "Processing Failed",
+                        tumorType = "Unavailable",
+                        confidenceScore = 0.0,
+                        severity = "Failed",
+                        brainRegion = bodyPart.displayName,
+                        scanType = scanType.displayName,
+                        bodyPart = bodyPart.displayName,
+                        denoisingStatus = "FAILED",
+                        processingStatus = "FAILED",
+                        errorMessage = "Unsupported scan analysis result for ${bodyPart.displayName}"
+                    ),
+                    originalBitmap = original
+                )
+            }
             Toast.makeText(context, "This scan type is currently unsupported.", Toast.LENGTH_LONG).show()
             onVerificationFailed()
             return@LaunchedEffect
@@ -149,9 +175,16 @@ fun AnalysisScreen(
                 com.example.neuroclean.ai.denoising.TFliteMriDenoiser().use { denoiser ->
                     val denoisedResult: Bitmap? = denoiser.denoise(context, original)
                     if (denoisedResult != null) {
-                        val psnrVal = calculatePSNR(original, denoisedResult)
-                        val ssimVal = calculateSSIM(original, denoisedResult)
-                        android.util.Log.d("AnalysisScreen", "Denoising completed successfully. PSNR: ${String.format(java.util.Locale.US, "%.2f", psnrVal)} dB, SSIM: ${String.format(java.util.Locale.US, "%.4f", ssimVal)}")
+                        val (psnrVal, ssimVal) = try {
+                            Pair(calculatePSNR(original, denoisedResult), calculateSSIM(original, denoisedResult))
+                        } catch (metricErr: Throwable) {
+                            android.util.Log.w("AnalysisScreen", "Quality metric calculation skipped: ${metricErr.message}")
+                            Pair(null, null)
+                        }
+                        android.util.Log.d(
+                            "AnalysisScreen",
+                            "Denoising completed successfully. PSNR: ${psnrVal?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "N/A"} dB, SSIM: ${ssimVal?.let { String.format(java.util.Locale.US, "%.4f", it) } ?: "N/A"}"
+                        )
                         Triple(denoisedResult, psnrVal, ssimVal)
                     } else {
                         denoisingErrorMsg = denoiser.lastFailureReason ?: "Trained autoencoder model could not process this image."

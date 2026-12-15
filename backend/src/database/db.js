@@ -28,7 +28,8 @@ function loadDB() {
       return {
         users: Array.isArray(parsed.users) ? parsed.users : [],
         scans: Array.isArray(parsed.scans) ? parsed.scans : [],
-        notifications: Array.isArray(parsed.notifications) ? parsed.notifications : []
+        notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+        feedback: Array.isArray(parsed.feedback) ? parsed.feedback : []
       };
     } catch (err) {
       console.error('[DB] Error loading database file, initializing clean database:', err);
@@ -37,7 +38,8 @@ function loadDB() {
   return {
     users: [],
     scans: [],
-    notifications: []
+    notifications: [],
+    feedback: []
   };
 }
 
@@ -103,6 +105,7 @@ const UserDB = {
     dbCache.users = dbCache.users.filter(u => u.id !== id);
     dbCache.scans = dbCache.scans.filter(s => s.userId !== id);
     dbCache.notifications = dbCache.notifications.filter(n => n.userId !== id);
+    dbCache.feedback = dbCache.feedback.filter(f => f.userId !== id);
     const removed = dbCache.users.length < before;
     if (removed) saveDB();
     return removed;
@@ -154,11 +157,18 @@ const ScanDB = {
     return dbCache.scans.find(s => s.id === scanId) || null;
   },
 
+  findByRequestId(userId, clientRequestId) {
+    if (!userId || !clientRequestId) return null;
+    return dbCache.scans.find(s => s.userId === userId && s.clientRequestId === clientRequestId) || null;
+  },
+
   create(scanObj) {
     const scanRecord = {
       id: scanObj.id || `scn_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
       userId: scanObj.userId,
+      clientRequestId: scanObj.clientRequestId || null,
       patientName: scanObj.patientName || null,
+      shareWithDoctor: scanObj.shareWithDoctor !== false,
       scanType: scanObj.scanType || 'MRI',
       detectedBodyPart: scanObj.detectedBodyPart || 'Unspecified',
       bodyPartConfidence: scanObj.bodyPartConfidence !== undefined ? scanObj.bodyPartConfidence : null,
@@ -224,17 +234,43 @@ const ScanDB = {
     return removed.map(s => s.id);
   },
 
-  getStatsByUserId(userId) {
-    const userScans = dbCache.scans.filter(s => s.userId === userId);
-    const totalScans = userScans.length;
-    const mriScans = userScans.filter(s => s.scanType === 'MRI').length;
-    const xrayScans = userScans.filter(s => s.scanType === 'X-Ray' || s.scanType === 'XRAY').length;
+  computeStats(scans = []) {
+    const totalScans = scans.length;
+    const completedScans = scans.filter(s => (s.processingStatus || 'COMPLETED') === 'COMPLETED').length;
+    const failedScans = scans.filter(s => s.processingStatus === 'FAILED').length;
+    const totalReports = scans.filter(s => (s.processingStatus || 'COMPLETED') === 'COMPLETED' && Boolean(s.reportUrl)).length;
+    const mriScans = scans.filter(s => (s.scanType || '').toUpperCase() === 'MRI').length;
+    const xrayScans = scans.filter(s => {
+      const t = (s.scanType || '').toUpperCase();
+      return t === 'X-RAY' || t === 'XRAY';
+    }).length;
+
+    const tumourCounts = { glioma: 0, meningioma: 0, pituitary: 0, noTumor: 0 };
+    for (const s of scans) {
+      if ((s.processingStatus || 'COMPLETED') !== 'COMPLETED') continue;
+      const bp = (s.detectedBodyPart || s.bodyPart || '').toLowerCase();
+      if (bp !== 'brain') continue;
+      const finding = (s.diseaseName || s.tumourStatus || '').toLowerCase();
+      if (finding.includes('glioma')) tumourCounts.glioma++;
+      else if (finding.includes('meningioma')) tumourCounts.meningioma++;
+      else if (finding.includes('pituitary')) tumourCounts.pituitary++;
+      else if (finding.includes('no tum') || finding.includes('no_tum') || finding.includes('normal')) tumourCounts.noTumor++;
+    }
 
     return {
       totalScans,
+      totalReports,
+      completedScans,
+      failedScans,
       mriScans,
-      xrayScans
+      xrayScans,
+      tumourCounts
     };
+  },
+
+  getStatsByUserId(userId) {
+    const userScans = dbCache.scans.filter(s => s.userId === userId);
+    return this.computeStats(userScans);
   }
 };
 
@@ -290,9 +326,35 @@ const NotificationDB = {
   }
 };
 
+const FeedbackDB = {
+  findByUserId(userId) {
+    return dbCache.feedback
+      .filter(f => f.userId === userId)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  },
+
+  create({ userId, userName = '', userRole = 'Patient', category = 'General', rating = 5, message }) {
+    const parsedRating = Math.min(5, Math.max(1, Number(rating) || 5));
+    const entry = {
+      id: `fbk_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+      userId,
+      userName,
+      userRole,
+      category: String(category || 'General').slice(0, 60),
+      rating: parsedRating,
+      message: String(message || '').trim(),
+      createdAt: new Date().toISOString()
+    };
+    dbCache.feedback.push(entry);
+    saveDB();
+    return entry;
+  }
+};
+
 module.exports = {
   DEFAULT_PREFERENCES,
   UserDB,
   ScanDB,
-  NotificationDB
+  NotificationDB,
+  FeedbackDB
 };

@@ -74,8 +74,8 @@ dependencies {
     // Lottie Animation
     implementation("com.airbnb.android:lottie-compose:6.4.0")
 
-    // TensorFlow Lite
-    implementation("org.tensorflow:tensorflow-lite:2.16.1")
+    // TensorFlow Lite / LiteRT (supports hybrid INT8/FLOAT32 TRANSPOSE_CONV weights in autoencoder.tflite)
+    implementation("com.google.ai.edge.litert:litert:1.4.2")
 
     // Networking & Cloudinary Upload
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

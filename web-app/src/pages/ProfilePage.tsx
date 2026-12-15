@@ -38,19 +38,30 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ user, scans, onLogout,
       </div>
 
       {/* USER CARD */}
-      <div className="card" style={{ display: 'flex', alignItems: 'center', gap: 24, padding: 28 }}>
+      <div
+        className="card"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 24,
+          padding: 28,
+          background: 'var(--gradient-surface-accent)',
+          borderColor: 'var(--primary-border)'
+        }}
+      >
         <div
           style={{
             width: 72,
             height: 72,
             borderRadius: '50%',
-            backgroundColor: 'var(--primary-light)',
-            color: 'var(--primary-blue)',
+            background: 'var(--gradient-medical)',
+            color: '#FFFFFF',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             fontSize: '1.8rem',
-            fontWeight: 700
+            fontWeight: 700,
+            boxShadow: '0 6px 16px rgba(2, 132, 199, 0.25)'
           }}
         >
           {user.name.charAt(0).toUpperCase()}

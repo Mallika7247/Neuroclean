@@ -497,6 +497,7 @@ fun SettingsScreen(
         ) {
             Button(
                 onClick = {
+                    com.example.neuroclean.repository.BackendSyncClient.clearSession(context)
                     auth.signOut()
                     Toast.makeText(context, "Logged out successfully", Toast.LENGTH_SHORT).show()
                     onLogout()

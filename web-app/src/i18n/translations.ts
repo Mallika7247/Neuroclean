@@ -8,11 +8,16 @@ export interface TranslationBundle {
     history: string;
     notifications: string;
     aiAssistant: string;
+    feedback: string;
+    help: string;
     profile: string;
     settings: string;
     signOut: string;
   };
   auth: {
+    welcomeTitle: string;
+    welcomeDesc: string;
+    getStarted: string;
     subtitle: string;
     selectPortal: string;
     selectRoleHint: string;
@@ -140,11 +145,16 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationBundle> = {
       history: 'Scan History',
       notifications: 'Notifications',
       aiAssistant: 'AI Assistant',
+      feedback: 'Feedback',
+      help: 'Help & Support',
       profile: 'Profile',
       settings: 'Settings',
       signOut: 'Sign Out'
     },
     auth: {
+      welcomeTitle: 'Welcome to NeuroClean Clinical Imaging',
+      welcomeDesc: 'Real-time AI-assisted MRI denoising, anatomical region detection, brain tumour screening support, and permanent diagnostic reports.',
+      getStarted: 'Get Started',
       subtitle: 'AI Medical Image Support Platform',
       selectPortal: 'Select Your Clinical Portal',
       selectRoleHint: 'Choose your access level to continue to sign in.',
@@ -270,11 +280,16 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationBundle> = {
       history: 'స్కాన్ చరిత్ర',
       notifications: 'నోటిఫికేషన్లు',
       aiAssistant: 'AI సహాయకుడు',
+      feedback: 'అభిప్రాయం',
+      help: 'సహాయం',
       profile: 'ప్రొఫైల్',
       settings: 'సెట్టింగ్స్',
       signOut: 'లాగ్ అవుట్'
     },
     auth: {
+      welcomeTitle: 'NeuroClean క్లినికల్ ఇమేజింగ్‌కు స్వాగతం',
+      welcomeDesc: 'రియల్-టైమ్ AI MRI డీనోయిజింగ్, శరీర భాగ గుర్తింపు మరియు డయాగ్నోస్టిక్ రిపోర్ట్‌లు.',
+      getStarted: 'ప్రారంభించండి',
       subtitle: 'AI మెడికల్ ఇమేజ్ సపోర్ట్ ప్లాట్‌ఫారమ్',
       selectPortal: 'మీ క్లినికల్ పోర్టల్‌ను ఎంచుకోండి',
       selectRoleHint: 'సైన్ ఇన్ చేయడానికి మీ యాక్సెస్ స్థాయిని ఎంచుకోండి.',
@@ -400,11 +415,16 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationBundle> = {
       history: 'स्कैन इतिहास',
       notifications: 'सूचनाएं',
       aiAssistant: 'AI सहायक',
+      feedback: 'प्रतिक्रिया',
+      help: 'सहायता',
       profile: 'प्रोफ़ाइल',
       settings: 'सेटिंग्स',
       signOut: 'लॉग आउट'
     },
     auth: {
+      welcomeTitle: 'NeuroClean क्लिनिकल इमेजिंग में आपका स्वागत है',
+      welcomeDesc: 'रियल-टाइम AI MRI डीनोइज़िंग, शरीर भाग पहचान, और स्थायी डायग्नोस्टिक रिपोर्ट।',
+      getStarted: 'शुरू करें',
       subtitle: 'AI मेडिकल इमेज सपोर्ट प्लेटफ़ॉर्म',
       selectPortal: 'अपना क्लिनिकल पोर्टल चुनें',
       selectRoleHint: 'साइन इन करने के लिए अपना एक्सेस स्तर चुनें।',

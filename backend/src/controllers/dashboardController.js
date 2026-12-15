@@ -7,11 +7,7 @@ const dashboardController = {
       const role = user?.role || req.user.role || 'Patient';
       if (role === 'Doctor') {
         const scans = ScanDB.findClinicalForDoctor(req.user.id);
-        return res.json({
-          totalScans: scans.length,
-          mriScans: scans.filter(s => s.scanType === 'MRI').length,
-          xrayScans: scans.filter(s => s.scanType === 'X-Ray' || s.scanType === 'XRAY').length
-        });
+        return res.json(ScanDB.computeStats(scans));
       }
       const stats = ScanDB.getStatsByUserId(req.user.id);
       res.json(stats);

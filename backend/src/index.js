@@ -26,6 +26,8 @@ const authRoutes = require('./routes/authRoutes');
 const scanRoutes = require('./routes/scanRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
+const { authenticateToken } = require('./middleware/authMiddleware');
+const { ScanDB, FeedbackDB, NotificationDB, UserDB, DEFAULT_PREFERENCES } = require('./database/db');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -34,7 +36,7 @@ const PORT = process.env.PORT || 5000;
 app.use(cors({
   origin: '*',
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key']
 }));
 
 app.use(express.json());
@@ -56,13 +58,90 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ONLINE', service: 'NeuroClean Backend API', port: PORT });
 });
 
+// PERSISTENT USER FEEDBACK ENDPOINTS
+app.get('/api/feedback', authenticateToken, (req, res) => {
+  try {
+    const items = FeedbackDB.findByUserId(req.user.id);
+    res.json({ feedback: items });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to load feedback submissions.' });
+  }
+});
+
+app.post('/api/feedback', authenticateToken, (req, res) => {
+  try {
+    const { message, rating, category } = req.body;
+    if (!message || !String(message).trim()) {
+      return res.status(400).json({ error: 'Feedback message cannot be empty.' });
+    }
+    const user = UserDB.findById(req.user.id);
+    const created = FeedbackDB.create({
+      userId: req.user.id,
+      userName: user?.name || req.user.name || '',
+      userRole: user?.role || req.user.role || 'Patient',
+      category: category || 'General',
+      rating: rating ?? 5,
+      message: String(message).trim()
+    });
+    const prefs = { ...DEFAULT_PREFERENCES, ...(user?.preferences || {}) };
+    if (prefs.notificationsEnabled !== false && prefs.generalAlerts !== false) {
+      NotificationDB.create({
+        userId: req.user.id,
+        type: 'GENERAL',
+        title: 'Feedback Received',
+        message: 'Thank you for your feedback. Your submission has been saved.'
+      });
+    }
+    res.status(201).json({ feedback: created });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to submit feedback.' });
+  }
+});
+
 // AI ASSISTANT KNOWLEDGE & CONVERSATIONAL API ENDPOINT
 app.post('/api/ai/assistant', async (req, res) => {
-  const { prompt, message, conversationHistory, resultContext } = req.body;
+  const { prompt, message, conversationHistory, resultContext, scanId } = req.body;
   const userQuery = message || prompt;
 
   if (!userQuery || !userQuery.trim()) {
     return res.status(400).json({ error: 'Message or prompt query is required.' });
+  }
+
+  let verifiedContext = (resultContext && typeof resultContext === 'object') ? resultContext : {};
+
+  // When referencing a specific saved scan, enforce ownership & ground context in real DB record
+  if (scanId) {
+    const authHeader = req.headers['authorization'] || '';
+    if (!authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({ status: 'ERROR', error: 'Authentication required to reference scan context.' });
+    }
+    try {
+      const jwt = require('jsonwebtoken');
+      const JWT_SECRET = process.env.JWT_SECRET || 'neuroclean_dev_local_secret_2026';
+      const decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET);
+      const userRecord = UserDB.findById(decoded.id);
+      const role = userRecord?.role || decoded.role || 'Patient';
+      const ownedScan = ScanDB.findByIdAndUser(scanId, decoded.id, role);
+      if (!ownedScan) {
+        return res.status(404).json({ status: 'ERROR', error: 'Referenced scan record not found or access denied.' });
+      }
+      verifiedContext = {
+        scanId: ownedScan.id,
+        scanType: ownedScan.scanType,
+        bodyPart: ownedScan.detectedBodyPart || ownedScan.bodyPart,
+        tumourStatus: ownedScan.diseaseName || ownedScan.tumourStatus,
+        confidence: ownedScan.confidence,
+        severity: ownedScan.severity,
+        affectedRegion: ownedScan.affectedRegion,
+        denoisingStatus: ownedScan.denoisingStatus,
+        psnr: ownedScan.psnr,
+        ssim: ownedScan.ssim,
+        processingStatus: ownedScan.processingStatus,
+        notes: ownedScan.notes
+      };
+    } catch (e) {
+      return res.status(403).json({ status: 'ERROR', error: 'Invalid session token for scan lookup.' });
+    }
   }
 
   try {
@@ -71,7 +150,7 @@ app.post('/api/ai/assistant', async (req, res) => {
       message: userQuery,
       prompt: userQuery,
       conversationHistory: conversationHistory || [],
-      resultContext: resultContext || {}
+      resultContext: verifiedContext
     });
 
     const aiServiceHost = process.env.AI_SERVICE_HOST || '127.0.0.1';
@@ -86,7 +165,7 @@ app.post('/api/ai/assistant', async (req, res) => {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(payload)
       },
-      timeout: 15000
+      timeout: 20000
     };
 
     const pyReq = http.request(options, (pyRes) => {
@@ -94,8 +173,8 @@ app.post('/api/ai/assistant', async (req, res) => {
       pyRes.on('data', chunk => { pyData += chunk; });
       pyRes.on('end', () => {
         try {
+          const parsed = JSON.parse(pyData);
           if (pyRes.statusCode === 200) {
-            const parsed = JSON.parse(pyData);
             return res.json({
               question: userQuery,
               reply: parsed.reply || parsed.answer,
@@ -105,21 +184,20 @@ app.post('/api/ai/assistant', async (req, res) => {
               disclaimer: parsed.disclaimer || 'Clinical Disclaimer: The NeuroClean AI Assistant provides general educational information only. It does NOT replace medical evaluation, official radiological reports, or diagnosis by a licensed physician.'
             });
           }
-          try {
-            const errParsed = JSON.parse(pyData);
-            return res.json({
-              question: userQuery,
-              reply: errParsed.reply || errParsed.answer || ('AI Service Error HTTP ' + pyRes.statusCode),
-              answer: errParsed.reply || errParsed.answer || ('AI Service Error HTTP ' + pyRes.statusCode),
-              provider: errParsed.provider || 'Google Gemini',
-              status: errParsed.status || 'ERROR',
-              disclaimer: 'Clinical Disclaimer: The NeuroClean AI Assistant provides general educational information only.'
-            });
-          } catch (_) {}
+          return res.status(pyRes.statusCode || 502).json({
+            question: userQuery,
+            reply: parsed.reply || parsed.answer || ('AI Service Error HTTP ' + pyRes.statusCode),
+            answer: parsed.reply || parsed.answer || ('AI Service Error HTTP ' + pyRes.statusCode),
+            error: parsed.reply || parsed.answer || ('AI Service Error HTTP ' + pyRes.statusCode),
+            provider: parsed.provider || 'Google Gemini',
+            status: parsed.status || 'ERROR',
+            disclaimer: 'Clinical Disclaimer: The NeuroClean AI Assistant provides general educational information only.'
+          });
         } catch (e) {}
-        return res.json({
+        return res.status(502).json({
           question: userQuery,
           status: 'ERROR',
+          error: 'NeuroClean AI service error. Please ensure the Python AI microservice is running and GEMINI_API_KEY is configured.',
           reply: 'NeuroClean AI service error. Please ensure the Python AI microservice is running and GEMINI_API_KEY is configured.',
           answer: 'NeuroClean AI service error. Please ensure the Python AI microservice is running and GEMINI_API_KEY is configured.',
           provider: 'Service Gateway',
@@ -129,9 +207,10 @@ app.post('/api/ai/assistant', async (req, res) => {
     });
 
     pyReq.on('error', () => {
-      return res.json({
+      return res.status(503).json({
         question: userQuery,
         status: 'ERROR',
+        error: 'Cannot connect to Python AI Microservice on port ' + aiServicePort + '. Please check that the AI service is started and GEMINI_API_KEY is set.',
         reply: 'Cannot connect to Python AI Microservice on port ' + aiServicePort + '. Please check that the AI service is started and GEMINI_API_KEY is set.',
         answer: 'Cannot connect to Python AI Microservice on port ' + aiServicePort + '. Please check that the AI service is started and GEMINI_API_KEY is set.',
         provider: 'Connection Gateway',
@@ -139,12 +218,17 @@ app.post('/api/ai/assistant', async (req, res) => {
       });
     });
 
+    pyReq.on('timeout', () => {
+      pyReq.destroy();
+    });
+
     pyReq.write(payload);
     pyReq.end();
   } catch (err) {
-    return res.json({
+    return res.status(500).json({
       question: userQuery,
       status: 'ERROR',
+      error: 'Failed to process AI assistant request: ' + err.message,
       reply: 'Failed to process AI assistant request: ' + err.message,
       answer: 'Failed to process AI assistant request: ' + err.message,
       provider: 'Gateway Error',

@@ -230,12 +230,30 @@ fun DoctorDashboardScreen(
             .set(docData, com.google.firebase.firestore.SetOptions.merge())
     }
 
-    // Real-time mri_reports listener for Doctor
-    DisposableEffect(Unit) {
+    // Real-time mri_reports listener + Local + Backend sync for Doctor
+    LaunchedEffect(uid, isRefreshing) {
+        val synced = try {
+            com.example.neuroclean.repository.BackendSyncClient.pullAndSyncScans(context, uid)
+        } catch (e: Exception) {
+            com.example.neuroclean.repository.LocalScanStore.getScansForUser(context, uid)
+        }
+        if (synced.isNotEmpty()) {
+            reports = com.example.neuroclean.repository.LocalScanStore.mergeReports(reports, synced)
+            isLoading = false
+        }
+    }
+
+    DisposableEffect(uid, isRefreshing) {
+        val localScans = com.example.neuroclean.repository.LocalScanStore.getScansForUser(context, uid)
+        if (reports.isEmpty() && localScans.isNotEmpty()) {
+            reports = localScans
+        }
         val firestore = FirebaseFirestore.getInstance()
         val listener = firestore.collection("mri_reports")
             .addSnapshotListener { snapshot, error ->
+                val freshLocal = com.example.neuroclean.repository.LocalScanStore.getScansForUser(context, uid)
                 if (error != null) {
+                    reports = freshLocal
                     isLoading = false
                     isRefreshing = false
                     return@addSnapshotListener
@@ -263,10 +281,16 @@ fun DoctorDashboardScreen(
                             hospitalNotes = data["hospitalNotes"] as? String ?: "Verified AI Analysis",
                             mriImageUrl = data["mriImageUrl"] as? String ?: "",
                             pdfUrl = data["pdfUrl"] as? String ?: "",
-                            isReviewed = isRev
+                            isReviewed = isRev,
+                            scanType = data["scanType"] as? String ?: "MRI",
+                            bodyPart = data["bodyPart"] as? String ?: "Brain",
+                            psnr = (data["psnr"] as? Number)?.toDouble(),
+                            ssim = (data["ssim"] as? Number)?.toDouble(),
+                            denoisingStatus = data["denoisingStatus"] as? String ?: "COMPLETED",
+                            processingStatus = data["processingStatus"] as? String ?: "COMPLETED"
                         )
                     }
-                    reports = list
+                    reports = com.example.neuroclean.repository.LocalScanStore.mergeReports(list, freshLocal)
                     isLoading = false
                     isRefreshing = false
                 }
@@ -684,19 +708,39 @@ fun PatientDashboardScreen(
     var selectedReportForView by remember { mutableStateOf<MedicalReportItem?>(null) }
     var showReportDialog by remember { mutableStateOf(false) }
 
-    // 1. Real-time patient's own MRI reports listener
-    DisposableEffect(patientUid) {
+    // 1. Real-time patient's own MRI reports listener + Local + Backend sync
+    LaunchedEffect(patientUid, isRefreshing) {
+        if (patientUid.isNotBlank()) {
+            val synced = try {
+                com.example.neuroclean.repository.BackendSyncClient.pullAndSyncScans(context, patientUid)
+            } catch (e: Exception) {
+                com.example.neuroclean.repository.LocalScanStore.getScansForUser(context, patientUid)
+            }
+            if (synced.isNotEmpty()) {
+                reports = com.example.neuroclean.repository.LocalScanStore.mergeReports(reports, synced)
+                isLoading = false
+            }
+        }
+    }
+
+    DisposableEffect(patientUid, isRefreshing) {
         if (patientUid.isBlank()) {
             reports = emptyList()
             isLoading = false
             isRefreshing = false
             return@DisposableEffect onDispose {}
         }
+        val localScans = com.example.neuroclean.repository.LocalScanStore.getScansForUser(context, patientUid)
+        if (reports.isEmpty() && localScans.isNotEmpty()) {
+            reports = localScans
+        }
         val firestore = FirebaseFirestore.getInstance()
         val listener = firestore.collection("mri_reports")
             .whereEqualTo("userId", patientUid)
             .addSnapshotListener { snapshot, error ->
+                val freshLocal = com.example.neuroclean.repository.LocalScanStore.getScansForUser(context, patientUid)
                 if (error != null) {
+                    reports = freshLocal
                     isLoading = false
                     isRefreshing = false
                     return@addSnapshotListener
@@ -725,10 +769,16 @@ fun PatientDashboardScreen(
                             hospitalNotes = data["hospitalNotes"] as? String ?: "Verified AI Analysis",
                             mriImageUrl = data["mriImageUrl"] as? String ?: "",
                             pdfUrl = data["pdfUrl"] as? String ?: "",
-                            isReviewed = isRev
+                            isReviewed = isRev,
+                            scanType = data["scanType"] as? String ?: "MRI",
+                            bodyPart = data["bodyPart"] as? String ?: "Brain",
+                            psnr = (data["psnr"] as? Number)?.toDouble(),
+                            ssim = (data["ssim"] as? Number)?.toDouble(),
+                            denoisingStatus = data["denoisingStatus"] as? String ?: "COMPLETED",
+                            processingStatus = data["processingStatus"] as? String ?: "COMPLETED"
                         )
                     }
-                    reports = list
+                    reports = com.example.neuroclean.repository.LocalScanStore.mergeReports(list, freshLocal)
                     isLoading = false
                     isRefreshing = false
                 }
@@ -765,12 +815,13 @@ fun PatientDashboardScreen(
     }
 
     // Patient Calculations (Strictly for logged-in user)
+    val localStats = remember(reports) { com.example.neuroclean.repository.LocalScanStore.computeStats(reports) }
     val upcomingAppointment = remember(patientAppointments) {
         patientAppointments.firstOrNull { it.appointmentStatus in listOf("Pending", "Accepted", "Rescheduled") }
     }
-    val myScansCount = remember(reports) { reports.size }
-    val myReportsCount = remember(reports) { reports.size }
-    val pendingReportsCount = remember(reports) { reports.count { !it.isReviewed } }
+    val myScansCount = localStats.totalScans
+    val myReportsCount = localStats.totalReports
+    val pendingReportsCount = remember(reports) { reports.count { !it.isReviewed && !it.processingStatus.equals("FAILED", true) } }
     val lastScanDateStr = remember(reports) {
         reports.firstOrNull()?.dateTime ?: "No Scans Uploaded"
     }

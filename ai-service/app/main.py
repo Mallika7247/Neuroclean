@@ -36,21 +36,26 @@ except ImportError:
     psnr, ssim = None, None
 
 def _load_local_env():
-    env_path = Path(__file__).resolve().parent.parent / ".env"
-    if not env_path.exists():
-        return
-    try:
-        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, val = line.split("=", 1)
-            key = key.strip()
-            val = val.strip().strip('"').strip("'")
-            if key:
-                os.environ.setdefault(key, val)
-    except Exception:
-        pass
+    root_dir = Path(__file__).resolve().parent.parent
+    candidate_envs = [
+        root_dir / ".env",
+        root_dir.parent / "backend" / ".env",
+    ]
+    for env_path in candidate_envs:
+        if not env_path.exists():
+            continue
+        try:
+            for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key and not os.environ.get(key):
+                    os.environ[key] = val
+        except Exception:
+            pass
 
 
 _load_local_env()
@@ -347,6 +352,78 @@ def _compute_psnr_ssim(orig_img: Image.Image, denoised_img: Image.Image):
     return calc_psnr, calc_ssim
 
 
+def _compute_tile_offsets(total_size: int, tile_size: int = 224, stride: int = 176):
+    max_start = max(0, total_size - tile_size)
+    if max_start == 0:
+        return [0]
+    offsets = list(range(0, max_start, stride))
+    if not offsets or offsets[-1] != max_start:
+        offsets.append(max_start)
+    return offsets
+
+
+def _run_tiled_native_autoencoder(pil_img: Image.Image) -> Image.Image:
+    """Runs overlapping 224x224 native-resolution inference with tent feathering, matching Android TFliteMriDenoiser."""
+    tile = 224
+    stride = 176
+    feather_margin = 24.0
+    max_native_edge = 1920
+
+    rgb_img = pil_img.convert("RGB")
+    orig_w, orig_h = rgb_img.size
+    max_dim = max(orig_w, orig_h)
+    if max_dim > max_native_edge:
+        scale = max_native_edge / float(max_dim)
+        work_w = max(1, int(round(orig_w * scale)))
+        work_h = max(1, int(round(orig_h * scale)))
+        work_img = rgb_img.resize((work_w, work_h), Image.Resampling.BILINEAR)
+    else:
+        work_w, work_h = orig_w, orig_h
+        work_img = rgb_img
+
+    src = np.array(work_img, dtype=np.float32) / 255.0
+    pad_w = max(tile, work_w)
+    pad_h = max(tile, work_h)
+    if pad_w != work_w or pad_h != work_h:
+        src = np.pad(src, ((0, pad_h - work_h), (0, pad_w - work_w), (0, 0)), mode="edge")
+
+    ramp_idx = np.arange(tile, dtype=np.float32)
+    dist = np.minimum(ramp_idx + 1.0, tile - ramp_idx)
+    ramp_1d = np.clip(dist / feather_margin, 0.05, 1.0)
+    weight_2d = np.outer(ramp_1d, ramp_1d)[..., None].astype(np.float32)
+
+    acc = np.zeros((pad_h, pad_w, 3), dtype=np.float32)
+    w_sum = np.zeros((pad_h, pad_w, 1), dtype=np.float32)
+
+    xs = _compute_tile_offsets(pad_w, tile, stride)
+    ys = _compute_tile_offsets(pad_h, tile, stride)
+
+    inp_info = models.ae_interp.get_input_details()[0]
+    out_info = models.ae_interp.get_output_details()[0]
+
+    for y0 in ys:
+        for x0 in xs:
+            patch = src[y0:y0 + tile, x0:x0 + tile, :]
+            inp_tensor = np.expand_dims(patch, axis=0).astype(np.float32)
+            models.ae_interp.set_tensor(inp_info["index"], inp_tensor)
+            models.ae_interp.invoke()
+            out_patch = models.ae_interp.get_tensor(out_info["index"])[0]
+            invalid_mask = ~np.isfinite(out_patch)
+            if np.any(invalid_mask):
+                if np.all(invalid_mask):
+                    raise ValueError("Autoencoder output tensor contained only NaN/Inf values.")
+                out_patch = np.where(invalid_mask, patch, out_patch)
+            out_patch = np.clip(out_patch, 0.0, 1.0).astype(np.float32)
+            acc[y0:y0 + tile, x0:x0 + tile, :] += out_patch * weight_2d
+            w_sum[y0:y0 + tile, x0:x0 + tile, :] += weight_2d
+
+    merged = np.clip(acc[:work_h, :work_w, :] / np.maximum(w_sum[:work_h, :work_w, :], 1e-6), 0.0, 1.0)
+    out_img = Image.fromarray(np.rint(merged * 255.0).astype(np.uint8), mode="RGB")
+    if (work_w, work_h) != (orig_w, orig_h):
+        out_img = out_img.resize((orig_w, orig_h), Image.Resampling.BILINEAR)
+    return out_img
+
+
 def run_autoencoder_denoising(pil_img: Image.Image):
     t0 = time.perf_counter()
     if models.ae_interp is None:
@@ -354,21 +431,7 @@ def run_autoencoder_denoising(pil_img: Image.Image):
         return None, None, None, elapsed_ms, models.load_errors.get("autoencoder", "Autoencoder model not initialized.")
 
     try:
-        canvas, offset_x, offset_y, new_w, new_h, orig_w, orig_h = letterbox_image(pil_img, 224)
-        clean_arr = np.array(canvas, dtype=np.float32) / 255.0
-        inp_tensor = np.expand_dims(clean_arr, axis=0)
-
-        inp_info = models.ae_interp.get_input_details()[0]
-        out_info = models.ae_interp.get_output_details()[0]
-        models.ae_interp.set_tensor(inp_info["index"], inp_tensor)
-        models.ae_interp.invoke()
-        denoised_raw = models.ae_interp.get_tensor(out_info["index"])[0]
-        denoised_clipped = np.clip(denoised_raw, 0.0, 1.0)
-
-        # Unpad letterboxing back to original dimensions
-        denoised_img_224 = Image.fromarray((denoised_clipped * 255.0).astype(np.uint8), mode="RGB")
-        unpadded = denoised_img_224.crop((offset_x, offset_y, offset_x + new_w, offset_y + new_h))
-        final_denoised = unpadded.resize((orig_w, orig_h), Image.Resampling.BILINEAR)
+        final_denoised = _run_tiled_native_autoencoder(pil_img)
 
         calc_psnr, calc_ssim = _compute_psnr_ssim(pil_img, final_denoised)
         b64_str = _encode_png_b64(final_denoised)
@@ -738,35 +801,83 @@ async def ai_assistant(req: AssistantRequest):
         )
         return {"status": "ERROR", "reply": err_msg, "answer": err_msg, "provider": "Configuration", "disclaimer": disclaimer}
 
-    prompt_parts = [
-        "You are the official NeuroClean AI Assistant, an educational and decision-support assistant for the NeuroClean medical image analysis platform.",
-        "CRITICAL RULES: Strictly educational/decision-support only. Never prescribe medication, dosage, or claim diagnostic certainty. Direct users to consult qualified healthcare professionals."
-    ]
-    if result_context:
-        prompt_parts.append(f"\nCURRENT SCAN CONTEXT: {result_context}")
-    if req.conversationHistory:
-        prompt_parts.append(f"\nRECENT HISTORY: {req.conversationHistory[-4:]}")
-    prompt_parts.append(f"\nUSER QUESTION: {user_query}")
-    full_prompt = "\n".join(prompt_parts)
+    system_instruction = (
+        "You are NeuroClean AI, a concise, helpful clinical imaging assistant. "
+        "Follow these strict response rules:\n"
+        "1. Answer the user's exact question directly starting with the first sentence.\n"
+        "2. Keep answers clear, concise, point-to-point, and written in simple English.\n"
+        "3. Use bullet points or numbered lists only when they genuinely clarify multiple items.\n"
+        "4. Do NOT start with greetings ('Hello!'), self-introductions ('I am NeuroClean AI Assistant...'), "
+        "or filler phrases ('Let me explain', 'How NeuroClean works', 'Here is how NeuroClean works', 'Welcome to NeuroClean AI').\n"
+        "5. Do NOT add unnecessary headings, long summaries, or sign-off conclusions.\n"
+        "6. Give short 1-3 sentence answers for simple questions (no bullets unless needed); give detailed explanations only when asked for details.\n"
+        "7. For scan questions, rely strictly on the provided scan context fields and never invent numbers, findings, or diagnoses.\n"
+        "8. ONLY when answering medical, diagnostic, symptom, or scan-result questions, give responsible educational information and add one brief sentence stating that AI results are not a confirmed medical diagnosis (never prescribe medications or dosages).\n"
+        "9. Maintain conversation context naturally for follow-up questions."
+    )
 
-    models_list = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash']
+    # Build structured multi-turn conversation for Gemini API
+    contents = []
+    raw_history = req.conversationHistory or []
+    # Skip only the last user turn if the caller already appended the current query to history
+    trimmed_history = raw_history[-8:]
+    if trimmed_history and isinstance(trimmed_history[-1], dict):
+        last_txt = str(trimmed_history[-1].get("text", "")).strip()
+        if trimmed_history[-1].get("sender") == "user" and last_txt == user_query.strip():
+            trimmed_history = trimmed_history[:-1]
+
+    for item in trimmed_history:
+        if not isinstance(item, dict):
+            continue
+        txt = str(item.get("text", "")).strip()
+        if not txt:
+            continue
+        # Avoid seeding canned greeting messages that cause Gemini to mimic greetings
+        if item.get("sender") == "assistant" and not contents and txt.startswith("Hello!"):
+            continue
+        role = "model" if item.get("sender") == "assistant" else "user"
+        if contents and contents[-1]["role"] == role:
+            contents[-1]["parts"][0]["text"] += f"\n{txt}"
+        else:
+            contents.append({"role": role, "parts": [{"text": txt}]})
+
+    user_turn_text = user_query.strip()
+    if result_context:
+        user_turn_text = f"Saved scan data: {result_context}\n\nQuestion: {user_turn_text}"
+
+    if contents and contents[-1]["role"] == "user":
+        contents[-1]["parts"][0]["text"] += f"\n\n{user_turn_text}"
+    else:
+        contents.append({"role": "user", "parts": [{"text": user_turn_text}]})
+
+    models_list = [
+        'gemini-flash-lite-latest',
+        'gemini-3.1-flash-lite',
+        'gemini-3-flash-preview',
+        'gemini-2.5-flash',
+    ]
     last_error = None
     for model_name in models_list:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
-        headers = {"Content-Type": "application/json"}
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": gemini_key
+        }
         payload = {
-            "contents": [{"parts": [{"text": full_prompt}]}],
+            "systemInstruction": {"parts": [{"text": system_instruction}]},
+            "contents": contents,
             "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1024}
         }
         try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=15)
+            resp = requests.post(url, headers=headers, json=payload, timeout=25)
             if resp.status_code == 200:
                 data = resp.json()
                 candidates = data.get("candidates", [])
                 if candidates:
                     parts = candidates[0].get("content", {}).get("parts", [])
-                    if parts and "text" in parts[0]:
-                        text = parts[0]["text"].strip()
+                    text_parts = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")]
+                    if text_parts:
+                        text = "\n".join(text_parts).strip()
                         return {"status": "SUCCESS", "reply": text, "answer": text, "provider": f"Google Gemini ({model_name})", "disclaimer": disclaimer}
             elif resp.status_code in [400, 403]:
                 if "API_KEY_INVALID" in resp.text or "not valid" in resp.text.lower() or "forbidden" in resp.text.lower():
@@ -777,7 +888,8 @@ async def ai_assistant(req: AssistantRequest):
             else:
                 last_error = f"Gemini API Error HTTP {resp.status_code}"
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
-            return {"status": "ERROR", "reply": "Gemini API Network Error: Unable to reach Google Gemini services. Please check network connectivity.", "answer": "Gemini API Network Error: Unable to reach Google Gemini services. Please check network connectivity.", "provider": "Network", "disclaimer": disclaimer}
+            last_error = "Gemini API Network Error: Unable to reach Google Gemini services. Please check network connectivity."
+            continue
         except Exception as e:
             last_error = str(e)
 

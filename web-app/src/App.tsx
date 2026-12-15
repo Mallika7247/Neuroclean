@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { User, ScanRecord, UserPreferences, NotificationItem, ThemeMode, LanguageCode } from './types';
+import { User, ScanRecord, UserPreferences, NotificationItem, ThemeMode, LanguageCode, ScanStats } from './types';
 import {
   fetchCurrentUser,
   logoutUser,
   fetchScanHistory,
+  fetchScanStats,
   fetchNotifications,
   markNotificationRead,
   markAllNotificationsRead,
@@ -13,6 +14,7 @@ import { TRANSLATIONS } from './i18n/translations';
 
 import { Topbar, SidebarNav, BottomMobileNav, NavTab } from './components/Navigation';
 import { SplashScreen } from './components/SplashScreen';
+import { MedicalBackground } from './components/MedicalBackground';
 
 import { DashboardPage } from './pages/DashboardPage';
 import { UploadScanPage } from './pages/UploadScanPage';
@@ -22,6 +24,8 @@ import { ProfilePage } from './pages/ProfilePage';
 import { AIAssistantPage } from './pages/AIAssistantPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { FeedbackPage } from './pages/FeedbackPage';
+import { HelpPage } from './pages/HelpPage';
 import { AuthPages } from './pages/AuthPages';
 
 const DEFAULT_PREFS: UserPreferences = {
@@ -39,6 +43,8 @@ const DEFAULT_PREFS: UserPreferences = {
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [scans, setScans] = useState<ScanRecord[]>([]);
+  const [scanStats, setScanStats] = useState<ScanStats | null>(null);
+  const [scansError, setScansError] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFS);
@@ -120,9 +126,16 @@ export function App() {
 
   const refreshScans = async () => {
     try {
-      const history = await fetchScanHistory();
+      setScansError(null);
+      const [history, stats] = await Promise.all([
+        fetchScanHistory(),
+        fetchScanStats()
+      ]);
       setScans(history);
-    } catch (e) {}
+      setScanStats(stats);
+    } catch (e: any) {
+      setScansError(e?.message || 'Failed to load persisted scans. Please retry.');
+    }
   };
 
   const refreshNotifications = async () => {
@@ -192,7 +205,9 @@ export function App() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', backgroundColor: 'var(--bg-main)' }}>
+    <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', minHeight: '100vh', backgroundColor: 'transparent' }}>
+      <MedicalBackground />
+      <div style={{ position: 'relative', zIndex: 1, display: 'flex', flexDirection: 'column', flex: 1 }}>
       <Topbar
         user={user}
         onSelectTab={handleTabChange}
@@ -234,6 +249,7 @@ export function App() {
                 <DashboardPage
                   user={user}
                   scans={scans}
+                  stats={scanStats}
                   t={t}
                   onNavigateUpload={() => handleTabChange('upload')}
                   onSelectScan={(s) => handleScanSelect(s, 'dashboard')}
@@ -243,6 +259,9 @@ export function App() {
               {activeTab === 'upload' && (
                 <UploadScanPage
                   t={t}
+                  onUploadFailed={() => {
+                    refreshScans();
+                  }}
                   onScanComplete={(scan) => {
                     handleScanSelect(scan, 'dashboard');
                     refreshScans();
@@ -254,6 +273,8 @@ export function App() {
               {activeTab === 'history' && (
                 <HistoryPage
                   scans={scans}
+                  errorMsg={scansError}
+                  onRetry={refreshScans}
                   t={t}
                   onSelectScan={(s) => handleScanSelect(s, 'history')}
                   onNavigateUpload={() => handleTabChange('upload')}
@@ -298,6 +319,18 @@ export function App() {
                 />
               )}
 
+              {activeTab === 'feedback' && (
+                <FeedbackPage onBack={() => handleTabChange('dashboard')} />
+              )}
+
+              {activeTab === 'help' && (
+                <HelpPage
+                  onBack={() => handleTabChange('dashboard')}
+                  onOpenAssistant={() => handleTabChange('ai-assistant')}
+                  onOpenFeedback={() => handleTabChange('feedback')}
+                />
+              )}
+
               {activeTab === 'settings' && (
                 <SettingsPage
                   user={user}
@@ -305,9 +338,10 @@ export function App() {
                   t={t}
                   onUserUpdated={(updated) => setUser(updated)}
                   onPreferencesChange={(nextPrefs) => setPreferences(nextPrefs)}
-                  onOpenHelp={() => handleTabChange('ai-assistant')}
+                  onOpenHelp={() => handleTabChange('help')}
                   onScansCleared={() => {
                     setScans([]);
+                    setScanStats(null);
                   }}
                   onLogout={handleLogout}
                 />
@@ -322,6 +356,7 @@ export function App() {
         onSelectTab={handleTabChange}
         t={t}
       />
+      </div>
     </div>
   );
 }

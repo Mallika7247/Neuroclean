@@ -7,13 +7,22 @@ import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import com.example.neuroclean.repository.BackendSyncClient
+import com.example.neuroclean.repository.LocalScanStore
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -59,7 +68,15 @@ data class MedicalReportItem(
     val reviewDate: String = "",
     val doctorName: String = "",
     val scanType: String = "MRI",
-    val bodyPart: String = "Brain"
+    val bodyPart: String = "Brain",
+    val psnr: Double? = null,
+    val ssim: Double? = null,
+    val denoisingStatus: String = "COMPLETED",
+    val processingStatus: String = "COMPLETED",
+    val errorMessage: String? = null,
+    val originalPath: String = "",
+    val denoisedPath: String = "",
+    val pdfPath: String = ""
 )
 
 @Composable
@@ -69,21 +86,33 @@ fun HistoryScreen(
     val context = LocalContext.current
     val appColors = com.example.neuroclean.ui.theme.LocalAppColors.current
     val strings = com.example.neuroclean.i18n.LocalAppStrings.current
+    val auth = com.google.firebase.auth.FirebaseAuth.getInstance()
+    val currentUid = auth.currentUser?.uid.orEmpty()
+    val coroutineScope = rememberCoroutineScope()
     var reports by remember { mutableStateOf<List<MedicalReportItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
+    var selectedBodyPartFilter by remember { mutableStateOf("All") }
+    var selectedStatusFilter by remember { mutableStateOf("All") }
+    var selectedDateFilter by remember { mutableStateOf("All") }
 
     var selectedReportForView by remember { mutableStateOf<MedicalReportItem?>(null) }
     var showReportDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        val auth = com.google.firebase.auth.FirebaseAuth.getInstance()
-        val currentUid = auth.currentUser?.uid.orEmpty()
+    LaunchedEffect(currentUid) {
+        val localList = LocalScanStore.getScansForUser(context, currentUid)
+        reports = localList
         if (currentUid.isEmpty()) {
-            reports = emptyList()
             isLoading = false
             return@LaunchedEffect
         }
+        val syncedLocal = try {
+            BackendSyncClient.pullAndSyncScans(context, currentUid)
+        } catch (e: Exception) {
+            localList
+        }
+        reports = syncedLocal
+
         val firestore = FirebaseFirestore.getInstance()
         val query = firestore.collection("mri_reports").whereEqualTo("userId", currentUid)
 
@@ -111,28 +140,54 @@ fun HistoryScreen(
                         mriImageUrl = data["mriImageUrl"] as? String ?: "",
                         pdfUrl = data["pdfUrl"] as? String ?: "",
                         scanType = data["scanType"] as? String ?: "MRI",
-                        bodyPart = data["bodyPart"] as? String ?: "Brain"
+                        bodyPart = data["bodyPart"] as? String ?: "Brain",
+                        psnr = (data["psnr"] as? Number)?.toDouble(),
+                        ssim = (data["ssim"] as? Number)?.toDouble(),
+                        denoisingStatus = data["denoisingStatus"] as? String ?: "COMPLETED",
+                        processingStatus = data["processingStatus"] as? String ?: "COMPLETED",
+                        errorMessage = data["errorMessage"] as? String
                     )
                 }
-                reports = list
+                reports = LocalScanStore.mergeReports(list, syncedLocal)
                 isLoading = false
             }
             .addOnFailureListener {
+                reports = syncedLocal
                 isLoading = false
             }
     }
 
-    // Filter reports by Patient Name, Date, or Report ID (Requirement 7)
-    val filteredReports = remember(searchQuery, reports) {
-        if (searchQuery.isBlank()) {
-            reports
-        } else {
-            val query = searchQuery.trim().lowercase()
-            reports.filter { item ->
-                item.patientName.lowercase().contains(query) ||
-                item.dateTime.lowercase().contains(query) ||
-                item.reportId.lowercase().contains(query)
+    val availableBodyParts = remember(reports) {
+        listOf("All") + reports.map { it.bodyPart }.filter { it.isNotBlank() }.distinct().sorted()
+    }
+
+    val todayPrefix = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()) }
+    val sevenDaysAgoPrefix = remember {
+        SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000))
+    }
+
+    // Filter reports by query, body part, processing status, and date
+    val filteredReports = remember(searchQuery, selectedBodyPartFilter, selectedStatusFilter, selectedDateFilter, reports) {
+        reports.filter { item ->
+            val q = searchQuery.trim().lowercase()
+            val matchesQuery = q.isBlank() ||
+                item.patientName.lowercase().contains(q) ||
+                item.dateTime.lowercase().contains(q) ||
+                item.reportId.lowercase().contains(q) ||
+                item.bodyPart.lowercase().contains(q) ||
+                item.predictionResult.lowercase().contains(q)
+            val matchesBody = selectedBodyPartFilter == "All" || item.bodyPart.equals(selectedBodyPartFilter, ignoreCase = true)
+            val matchesStatus = when (selectedStatusFilter) {
+                "Completed" -> !item.processingStatus.equals("FAILED", ignoreCase = true)
+                "Failed" -> item.processingStatus.equals("FAILED", ignoreCase = true)
+                else -> true
             }
+            val matchesDate = when (selectedDateFilter) {
+                "Today" -> item.dateTime.startsWith(todayPrefix)
+                "7D" -> item.dateTime.take(10) >= sevenDaysAgoPrefix
+                else -> true
+            }
+            matchesQuery && matchesBody && matchesStatus && matchesDate
         }
     }
 
@@ -221,7 +276,38 @@ fun HistoryScreen(
             )
         )
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("All", "Completed", "Failed").forEach { st ->
+                FilterChip(
+                    selected = selectedStatusFilter == st,
+                    onClick = { selectedStatusFilter = st },
+                    label = { Text(st, fontSize = 11.sp) }
+                )
+            }
+            listOf("Today", "7D").forEach { dFilter ->
+                FilterChip(
+                    selected = selectedDateFilter == dFilter,
+                    onClick = { selectedDateFilter = if (selectedDateFilter == dFilter) "All" else dFilter },
+                    label = { Text(dFilter, fontSize = 11.sp) }
+                )
+            }
+            availableBodyParts.filter { it != "All" }.forEach { bp ->
+                FilterChip(
+                    selected = selectedBodyPartFilter == bp,
+                    onClick = { selectedBodyPartFilter = if (selectedBodyPartFilter == bp) "All" else bp },
+                    label = { Text(bp, fontSize = 11.sp) }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
 
         if (isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -261,10 +347,11 @@ fun HistoryScreen(
                             shareReportText(context, report)
                         },
                         onDelete = {
-                            deleteReportFromFirestore(report.reportId) {
-                                reports = reports.filter { it.reportId != report.reportId }
-                                Toast.makeText(context, "Report Deleted", Toast.LENGTH_SHORT).show()
-                            }
+                            LocalScanStore.deleteScan(context, currentUid, report.reportId)
+                            reports = reports.filter { it.reportId != report.reportId }
+                            deleteReportFromFirestore(report.reportId) { }
+                            coroutineScope.launch { BackendSyncClient.deleteRemoteScan(context, report.reportId) }
+                            Toast.makeText(context, "Report Deleted", Toast.LENGTH_SHORT).show()
                         }
                     )
                 }
@@ -358,6 +445,12 @@ fun MedicalReportCard(
                 fontWeight = FontWeight.Medium,
                 color = appColors.primary
             )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Status: ${report.processingStatus} • Denoised: ${report.denoisingStatus}${report.psnr?.let { " • PSNR %.2f dB".format(Locale.US, it) } ?: ""}",
+                fontSize = 11.sp,
+                color = appColors.textSecondary
+            )
 
             Spacer(Modifier.height(14.dp))
             HorizontalDivider(color = appColors.cardBorder)
@@ -398,8 +491,33 @@ fun ViewMedicalReportDialog(
     report: MedicalReportItem,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val appColors = com.example.neuroclean.ui.theme.LocalAppColors.current
     val strings = com.example.neuroclean.i18n.LocalAppStrings.current
+    var origBmp by remember(report.originalPath) {
+        mutableStateOf(
+            if (report.originalPath.isNotBlank() && !report.originalPath.startsWith("http", true) && java.io.File(report.originalPath).exists()) {
+                android.graphics.BitmapFactory.decodeFile(report.originalPath)
+            } else null
+        )
+    }
+    var denBmp by remember(report.denoisedPath) {
+        mutableStateOf(
+            if (report.denoisedPath.isNotBlank() && !report.denoisedPath.startsWith("http", true) && java.io.File(report.denoisedPath).exists()) {
+                android.graphics.BitmapFactory.decodeFile(report.denoisedPath)
+            } else null
+        )
+    }
+
+    LaunchedEffect(report.reportId, report.originalPath, report.denoisedPath) {
+        if (origBmp == null && report.originalPath.startsWith("http", true)) {
+            origBmp = BackendSyncClient.fetchProtectedBitmap(context, report.originalPath)
+        }
+        if (denBmp == null && report.denoisedPath.startsWith("http", true)) {
+            denBmp = BackendSyncClient.fetchProtectedBitmap(context, report.denoisedPath)
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -411,22 +529,68 @@ fun ViewMedicalReportDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
             ) {
+                if (origBmp != null || denBmp != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        origBmp?.let { bmp ->
+                            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Original", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = appColors.textSecondary)
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Original Scan",
+                                    modifier = Modifier.height(100.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                            }
+                        }
+                        denBmp?.let { bmp ->
+                            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Denoised", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = appColors.primary)
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Denoised Scan",
+                                    modifier = Modifier.height(100.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
                 ReportDetailRow("Report ID", report.reportId)
                 ReportDetailRow("Patient Name", report.patientName)
                 ReportDetailRow("Patient ID", report.patientId)
-                ReportDetailRow("Age / Gender", "${report.age} / ${report.gender}")
+                ReportDetailRow("Date / Time", report.dateTime)
+                ReportDetailRow("Status", "${report.processingStatus} (Denoise: ${report.denoisingStatus})")
+                ReportDetailRow("Body Part", "${report.bodyPart} (${report.scanType})")
                 ReportDetailRow("Prediction Result", report.predictionResult)
-                ReportDetailRow("Tumor Type", report.tumorType)
                 ReportDetailRow("Confidence Score", "${"%.1f".format(report.confidenceScore)}%")
+                ReportDetailRow("Quality Metrics", "PSNR: ${report.psnr?.let { "%.2f dB".format(Locale.US, it) } ?: "N/A"} | SSIM: ${report.ssim?.let { "%.4f".format(Locale.US, it) } ?: "N/A"}")
                 ReportDetailRow("Severity", report.severity)
                 ReportDetailRow("Affected Region", report.brainRegion)
                 ReportDetailRow("AI Model Version", report.modelVersion)
-                ReportDetailRow("Analysis Duration", report.analysisDuration)
                 ReportDetailRow("Recommended Specialist", report.recommendedSpecialist)
-                ReportDetailRow("Recommendations", report.recommendations)
                 ReportDetailRow("Hospital Notes", report.hospitalNotes)
+                if (!report.errorMessage.isNullOrBlank()) {
+                    ReportDetailRow("Error Details", report.errorMessage)
+                }
+            }
+        },
+        dismissButton = {
+            if (report.pdfPath.isNotBlank() && java.io.File(report.pdfPath).exists()) {
+                TextButton(
+                    onClick = {
+                        printMedicalReportPdf(context, java.io.File(report.pdfPath))
+                    }
+                ) {
+                    Text("Download / Print PDF", fontWeight = FontWeight.Bold)
+                }
             }
         },
         confirmButton = {

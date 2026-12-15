@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { NeuroCleanLogo } from './NeuroCleanLogo';
+import { MedicalBackground } from './MedicalBackground';
 
 interface SplashScreenProps {
   onFinish: () => void;
@@ -36,7 +37,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         left: 0,
         right: 0,
         bottom: 0,
-        backgroundColor: '#FFFFFF',
+        background: 'linear-gradient(160deg, #FFFFFF 0%, #EFF8FF 52%, #ECFEFF 100%)',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
@@ -45,8 +46,11 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         padding: 24
       }}
     >
+      <MedicalBackground />
       <div
         style={{
+          position: 'relative',
+          zIndex: 1,
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
@@ -95,7 +99,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             style={{
               width: `${progress}%`,
               height: '100%',
-              backgroundColor: 'var(--primary-blue)',
+              background: 'var(--gradient-medical)',
               transition: 'width 0.05s linear'
             }}
           />

@@ -116,7 +116,7 @@ object NotificationEngine {
             "createdAt" to Timestamp.now(),
             "isRead" to false
         )
-        sendNotification(notif)
+        sendNotification(context, notif)
         showSystemNotification(context, CHANNEL_SCANS, title, message, "notifications")
     }
 
@@ -140,7 +140,7 @@ object NotificationEngine {
             "createdAt" to Timestamp.now(),
             "isRead" to false
         )
-        sendNotification(notif)
+        sendNotification(context, notif)
         showSystemNotification(context, CHANNEL_REPORTS, title, message, "notifications")
     }
 
@@ -160,7 +160,7 @@ object NotificationEngine {
             "createdAt" to Timestamp.now(),
             "isRead" to false
         )
-        sendNotification(notif)
+        sendNotification(context, notif)
         showSystemNotification(context, CHANNEL_REPORTS, title, message, "notifications")
     }
 
@@ -180,7 +180,7 @@ object NotificationEngine {
             "createdAt" to Timestamp.now(),
             "isRead" to false
         )
-        sendNotification(notif)
+        sendNotification(context, notif)
         showSystemNotification(context, CHANNEL_GENERAL, title, message, "notifications")
     }
 
@@ -199,12 +199,27 @@ object NotificationEngine {
             "createdAt" to Timestamp.now(),
             "isRead" to false
         )
-        sendNotification(notif)
+        sendNotification(context, notif)
         showSystemNotification(context, CHANNEL_GENERAL, title, message, "notifications")
     }
 
-    private fun sendNotification(notifData: Map<String, Any>) {
+    private fun sendNotification(context: Context?, notifData: Map<String, Any>) {
         val id = notifData["id"] as String
+        val uid = (notifData["userId"] as? String).orEmpty()
+        com.example.neuroclean.repository.LocalScanStore.saveNotification(
+            context = context,
+            userId = uid,
+            model = com.example.neuroclean.model.NotificationModel(
+                id = id,
+                userId = uid,
+                senderId = (notifData["patientId"] as? String).orEmpty(),
+                title = (notifData["title"] as? String).orEmpty(),
+                message = (notifData["message"] as? String).orEmpty(),
+                type = (notifData["type"] as? String) ?: "GENERAL",
+                timestamp = (notifData["timestamp"] as? Timestamp) ?: Timestamp.now(),
+                isRead = false
+            )
+        )
         firestore.collection("notifications").document(id)
             .set(notifData)
             .addOnSuccessListener {
