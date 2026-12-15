@@ -226,10 +226,24 @@ jobs:
 
           npm run start --workspace=backend > /tmp/backend_ci.log 2>&1 &
           BE_PID=$!
-          for i in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:5000/api/health > /dev/null; then break; fi
+          be_ready=false
+          for i in $(seq 1 30); do
+            if ! kill -0 "$BE_PID" 2>/dev/null; then
+              echo "::error::Backend exited unexpectedly during startup:"
+              cat /tmp/backend_ci.log || true
+              exit 1
+            fi
+            if curl -sf http://127.0.0.1:5000/api/health > /dev/null 2>&1; then
+              be_ready=true
+              break
+            fi
             sleep 0.5
           done
+          if [ "$be_ready" != "true" ]; then
+            echo "::error::Backend failed to respond on port 5000:"
+            cat /tmp/backend_ci.log || true
+            exit 1
+          fi
 
           node --input-type=module - <<'JS'
           import assert from 'node:assert/strict';
@@ -375,12 +389,26 @@ jobs:
           }
           trap cleanup EXIT
 
-          (cd ai-service && python server.py) > /tmp/ai_ci.log 2>&1 &
+          (cd ai-service && uvicorn app.main:app --host 127.0.0.1 --port 8000) > /tmp/ai_ci.log 2>&1 &
           AI_PID=$!
-          for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:8000/ > /dev/null; then break; fi
+          ai_ready=false
+          for i in $(seq 1 90); do
+            if ! kill -0 "$AI_PID" 2>/dev/null; then
+              echo "::error::AI Service exited unexpectedly during startup:"
+              cat /tmp/ai_ci.log || true
+              exit 1
+            fi
+            if curl -sf http://127.0.0.1:8000/ > /dev/null 2>&1; then
+              ai_ready=true
+              break
+            fi
             sleep 1
           done
+          if [ "$ai_ready" != "true" ]; then
+            echo "::error::AI Service failed to respond on port 8000 within 90s:"
+            cat /tmp/ai_ci.log || true
+            exit 1
+          fi
 
           python - <<'PY'
           import base64, io, os, requests
@@ -390,19 +418,27 @@ jobs:
           AI_URL = "http://127.0.0.1:8000"
           passed = 0
 
+          def parse_json_response(resp, step_name):
+              assert resp.status_code == 200, f"{step_name}: HTTP {resp.status_code} body={resp.text[:300]}"
+              ctype = resp.headers.get("content-type", "")
+              assert "application/json" in ctype.lower(), f"{step_name}: unexpected content-type={ctype}"
+              return resp.json()
+
           # 1. Health & all 5 models loaded
-          h = requests.get(f"{AI_URL}/", timeout=10).json()
+          h_resp = requests.get(f"{AI_URL}/", timeout=10)
+          h = parse_json_response(h_resp, "health")
           assert h.get("status") == "ONLINE", h
           assert all(h.get("models", {}).values()), h
           assert h.get("loadErrors") == {}, h
           passed += 1
 
           # 2. Corrupted bytes rejected safely
-          bad_corrupt = requests.post(
+          bad_corrupt_resp = requests.post(
               f"{AI_URL}/predict",
               files={"image": ("corrupt.jpg", io.BytesIO(b"not-an-image"), "image/jpeg")},
               timeout=15
-          ).json()
+          )
+          bad_corrupt = parse_json_response(bad_corrupt_resp, "corrupt_reject")
           assert bad_corrupt.get("isValidMedicalScan") is False, bad_corrupt
           assert bad_corrupt.get("statusMessage") == "please upload valid image", bad_corrupt
           passed += 1
@@ -411,11 +447,12 @@ jobs:
           blank = io.BytesIO()
           Image.new("RGB", (256, 256), (255, 255, 255)).save(blank, format="PNG")
           blank.seek(0)
-          bad_blank = requests.post(
+          bad_blank_resp = requests.post(
               f"{AI_URL}/predict",
               files={"image": ("blank.png", blank, "image/png")},
               timeout=20
-          ).json()
+          )
+          bad_blank = parse_json_response(bad_blank_resp, "blank_reject")
           assert bad_blank.get("isValidMedicalScan") is False, bad_blank
           assert bad_blank.get("statusMessage") == "please upload valid image", bad_blank
           passed += 1
@@ -431,20 +468,34 @@ jobs:
           Image.fromarray(np.stack([gray, gray, gray], axis=-1)).save(mri_buf, format="PNG")
           mri_buf.seek(0)
 
-          pred = requests.post(
+          pred_resp = requests.post(
               f"{AI_URL}/predict",
               data={"scanType": "MRI", "bodyPart": "Brain"},
               files={"image": ("ci_mri.png", mri_buf, "image/png")},
               timeout=60
-          ).json()
+          )
+          pred = parse_json_response(pred_resp, "mri_predict")
           assert pred.get("isValidMedicalScan") is True, pred
           assert pred.get("denoisingStatus") == "COMPLETED", pred
           assert isinstance(pred.get("psnr"), (int, float)) and np.isfinite(pred["psnr"]), pred
           assert isinstance(pred.get("ssim"), (int, float)) and np.isfinite(pred["ssim"]), pred
           assert pred.get("bodyPartProbabilities"), pred
           assert pred.get("classProbabilities"), pred
-          den_bytes = base64.b64decode(pred["denoisedImage"])
-          assert Image.open(io.BytesIO(den_bytes)).size == (256, 256)
+
+          den_val = pred.get("denoisedImage")
+          assert isinstance(den_val, str) and len(den_val) > 32, "Missing or empty denoisedImage string"
+          if den_val.startswith("data:"):
+              header, b64_payload = den_val.split(",", 1)
+              assert header == "data:image/png;base64", f"Unexpected data URI header: {header}"
+          else:
+              b64_payload = den_val
+          b64_payload = "".join(b64_payload.split())
+          assert len(b64_payload) > 0 and len(b64_payload) % 4 != 1, f"Invalid base64 payload length: {len(b64_payload)}"
+          den_bytes = base64.b64decode(b64_payload, validate=True)
+          with Image.open(io.BytesIO(den_bytes)) as den_check:
+              den_check.verify()
+          with Image.open(io.BytesIO(den_bytes)) as den_img:
+              assert den_img.size == (256, 256), f"Unexpected denoised dimensions: {den_img.size}"
           passed += 1
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
@@ -477,6 +528,11 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
 
       - name: Set up Gradle Cache
         uses: gradle/actions/setup-gradle@v4
@@ -599,19 +655,47 @@ jobs:
           }
           trap cleanup EXIT
 
-          (cd ai-service && python server.py) > /tmp/e2e_ai.log 2>&1 &
+          (cd ai-service && uvicorn app.main:app --host 127.0.0.1 --port 8000) > /tmp/e2e_ai.log 2>&1 &
           AI_PID=$!
-          for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:8000/ > /dev/null; then break; fi
+          ai_ready=false
+          for i in $(seq 1 90); do
+            if ! kill -0 "$AI_PID" 2>/dev/null; then
+              echo "::error::AI Service exited unexpectedly during E2E startup:"
+              cat /tmp/e2e_ai.log || true
+              exit 1
+            fi
+            if curl -sf http://127.0.0.1:8000/ > /dev/null 2>&1; then
+              ai_ready=true
+              break
+            fi
             sleep 1
           done
+          if [ "$ai_ready" != "true" ]; then
+            echo "::error::AI Service failed to respond on port 8000 within 90s:"
+            cat /tmp/e2e_ai.log || true
+            exit 1
+          fi
 
           npm run start --workspace=backend > /tmp/e2e_backend.log 2>&1 &
           BE_PID=$!
-          for i in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:5000/api/health > /dev/null; then break; fi
+          be_ready=false
+          for i in $(seq 1 30); do
+            if ! kill -0 "$BE_PID" 2>/dev/null; then
+              echo "::error::Backend exited unexpectedly during E2E startup:"
+              cat /tmp/e2e_backend.log || true
+              exit 1
+            fi
+            if curl -sf http://127.0.0.1:5000/api/health > /dev/null 2>&1; then
+              be_ready=true
+              break
+            fi
             sleep 0.5
           done
+          if [ "$be_ready" != "true" ]; then
+            echo "::error::Backend failed to respond on port 5000:"
+            cat /tmp/e2e_backend.log || true
+            exit 1
+          fi
 
           python - <<'PY'
           import io, json, os, requests
