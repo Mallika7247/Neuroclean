@@ -40,7 +40,6 @@ import com.google.firebase.auth.FirebaseAuth
 fun NearbySpecialistsScreen(
     prediction: String,
     onBack: () -> Unit,
-    onBookAppointment: ((Doctor) -> Unit)? = null,
     viewModel: DoctorViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -56,7 +55,6 @@ fun NearbySpecialistsScreen(
     val recommendedSpecs by viewModel.recommendedSpecialists.collectAsState()
     val saveState by viewModel.saveState.collectAsState()
 
-    var selectedDoctorForBooking by remember { mutableStateOf<Doctor?>(null) }
     var showFilterSheet by remember { mutableStateOf(false) }
 
     // Location permission launcher - Requested only AFTER prediction completion
@@ -89,7 +87,6 @@ fun NearbySpecialistsScreen(
         when (val state = saveState) {
             is DoctorSaveUiState.Success -> {
                 Toast.makeText(context, state.message, Toast.LENGTH_LONG).show()
-                selectedDoctorForBooking = null
                 viewModel.resetSaveState()
             }
             is DoctorSaveUiState.Error -> {
@@ -379,16 +376,7 @@ fun NearbySpecialistsScreen(
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
                     items(doctors, key = { it.id }) { doctor ->
-                        DoctorCard(
-                            doctor = doctor,
-                            onBookClick = {
-                                if (onBookAppointment != null) {
-                                    onBookAppointment.invoke(doctor)
-                                } else {
-                                    selectedDoctorForBooking = doctor
-                                }
-                            }
-                        )
+                        DoctorCard(doctor = doctor)
                     }
                 }
             }
@@ -475,97 +463,11 @@ fun NearbySpecialistsScreen(
             }
         }
     }
-
-    // Doctor Booking Dialog
-    if (selectedDoctorForBooking != null) {
-        val doctor = selectedDoctorForBooking!!
-        AlertDialog(
-            onDismissRequest = { selectedDoctorForBooking = null },
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.EventAvailable,
-                    contentDescription = null,
-                    tint = Color(0xFF2563EB),
-                    modifier = Modifier.size(36.dp)
-                )
-            },
-            title = {
-                Text(
-                    text = "Book Appointment",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
-                )
-            },
-            text = {
-                Column {
-                    Text(
-                        text = "Do you want to request a consultation with Dr. ${doctor.name}?",
-                        fontSize = 14.sp,
-                        color = Color(0xFF334155)
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFFF1F5F9),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text("Specialization: ${doctor.specialization}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0F172A))
-                            Text("Consultation Fee: $${doctor.consultationFee.toInt()}", fontSize = 12.sp, color = Color(0xFF475569))
-                            Text("Clinic: ${doctor.clinicAddress}", fontSize = 12.sp, color = Color(0xFF475569))
-                            Text("Distance: ${doctor.distanceKm} km away", fontSize = 12.sp, color = Color(0xFF2563EB), fontWeight = FontWeight.Medium)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "This will save the doctor to your Firestore patient record and notify the clinical team.",
-                        fontSize = 11.sp,
-                        color = Color(0xFF64748B)
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.saveDoctorToFirestore(
-                            userId = userId,
-                            patientName = patientName,
-                            doctor = doctor
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB)),
-                    shape = RoundedCornerShape(10.dp),
-                    enabled = saveState !is DoctorSaveUiState.Loading
-                ) {
-                    if (saveState is DoctorSaveUiState.Loading) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Text("Confirm & Save", fontWeight = FontWeight.Bold)
-                    }
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = { selectedDoctorForBooking = null },
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("Cancel")
-                }
-            },
-            containerColor = Color.White,
-            shape = RoundedCornerShape(24.dp)
-        )
-    }
 }
 
 @Composable
 fun DoctorCard(
-    doctor: Doctor,
-    onBookClick: () -> Unit
+    doctor: Doctor
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -735,28 +637,6 @@ fun DoctorCard(
                     fontSize = 11.sp,
                     color = Color(0xFF64748B),
                     maxLines = 1
-                )
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            // Book Appointment Button
-            Button(
-                onClick = onBookClick,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))
-            ) {
-                Icon(
-                    imageVector = Icons.Default.CalendarMonth,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Book Appointment",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
                 )
             }
         }

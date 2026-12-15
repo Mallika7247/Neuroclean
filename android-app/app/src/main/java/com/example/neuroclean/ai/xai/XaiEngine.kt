@@ -43,12 +43,16 @@ object XaiEngine {
             )
         }
 
-        val isHealthy = prediction.contains("No Tumor", true) ||
+        val isUncertainOrFailed = prediction.contains("Uncertain", true) ||
+                prediction.contains("Inconclusive", true) ||
+                prediction.contains("Failed", true) ||
+                prediction.contains("Unavailable", true)
+        val isHealthy = !isUncertainOrFailed && (prediction.contains("No Tumor", true) ||
                 prediction.contains("Healthy", true) ||
-                prediction.contains("Normal", true)
+                prediction.contains("Normal", true))
 
-        // Requirement: No-tumour behaviour
-        if (isHealthy) {
+        // Requirement: No-tumour / uncertain behaviour
+        if (isHealthy || isUncertainOrFailed) {
             return XaiResult(
                 originalBitmap = original,
                 heatmapBitmap = null,

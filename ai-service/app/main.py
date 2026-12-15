@@ -23,7 +23,7 @@ from fastapi import FastAPI, File, UploadFile, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 try:
     import tensorflow as tf
@@ -331,6 +331,79 @@ def classify_body_part(pil_img: Image.Image) -> tuple:
     return detected_part, conf, all_probs
 
 
+def _sobel_edge_mean(gray: np.ndarray, mask: np.ndarray) -> float:
+    gx = (
+        -gray[:-2, :-2] + gray[:-2, 2:]
+        - 2.0 * gray[1:-1, :-2] + 2.0 * gray[1:-1, 2:]
+        - gray[2:, :-2] + gray[2:, 2:]
+    )
+    gy = (
+        gray[:-2, :-2] + 2.0 * gray[:-2, 1:-1] + gray[:-2, 2:]
+        - gray[2:, :-2] - 2.0 * gray[2:, 1:-1] - gray[2:, 2:]
+    )
+    mag = np.sqrt(gx * gx + gy * gy)
+    interior_mask = mask[1:-1, 1:-1]
+    vals = mag[interior_mask] if np.any(interior_mask) else mag.ravel()
+    return float(np.mean(vals)) if vals.size > 0 else 0.0
+
+
+def _immerkaer_noise_sigma(gray: np.ndarray, mask: np.ndarray) -> float:
+    lap = (
+        gray[:-2, :-2] - 2.0 * gray[:-2, 1:-1] + gray[:-2, 2:]
+        - 2.0 * gray[1:-1, :-2] + 4.0 * gray[1:-1, 1:-1] - 2.0 * gray[1:-1, 2:]
+        + gray[2:, :-2] - 2.0 * gray[2:, 1:-1] + gray[2:, 2:]
+    )
+    interior_mask = mask[1:-1, 1:-1]
+    vals = np.abs(lap[interior_mask]) if np.any(interior_mask) else np.abs(lap.ravel())
+    if vals.size == 0:
+        return 0.0
+    return float(np.median(vals) / 6.0)
+
+
+def _classify_noise_level(sigma: float) -> str:
+    if sigma < 3.0:
+        return "Minimal / Low Noise"
+    if sigma < 10.0:
+        return "Moderate Noise"
+    return "Heavy Noise"
+
+
+def _estimate_noise_metrics(orig_img: Image.Image, denoised_img: Optional[Image.Image] = None) -> dict:
+    orig_gray = np.array(orig_img.convert("L"), dtype=np.float32)
+    fg_mask = (orig_gray >= 5.0) & (orig_gray <= 250.0)
+    if int(np.count_nonzero(fg_mask[1:-1, 1:-1])) < 100:
+        fg_mask = np.ones_like(orig_gray, dtype=bool)
+
+    input_sigma = _immerkaer_noise_sigma(orig_gray, fg_mask)
+    noise_level = _classify_noise_level(input_sigma)
+    if denoised_img is None:
+        return {
+            "inputNoiseSigma": round(input_sigma, 2),
+            "outputNoiseSigma": None,
+            "noiseLevel": noise_level,
+            "noiseReductionPercent": None,
+            "edgePreservationRatio": None,
+        }
+
+    den_gray = np.array(denoised_img.convert("L"), dtype=np.float32)
+    output_sigma = _immerkaer_noise_sigma(den_gray, fg_mask)
+    reduction_pct = (
+        max(0.0, (input_sigma - output_sigma) / input_sigma) * 100.0
+        if input_sigma >= 0.5
+        else 0.0
+    )
+    orig_edge = _sobel_edge_mean(orig_gray, fg_mask)
+    den_edge = _sobel_edge_mean(den_gray, fg_mask)
+    edge_ratio = den_edge / orig_edge if orig_edge > 1e-6 else 1.0
+    return {
+        "inputNoiseSigma": round(input_sigma, 2),
+        "outputNoiseSigma": round(output_sigma, 2),
+        "noiseLevel": noise_level,
+        "noiseReductionPercent": round(reduction_pct, 1),
+        "edgePreservationRatio": round(edge_ratio, 3),
+    }
+
+
 def _compute_psnr_ssim(orig_img: Image.Image, denoised_img: Image.Image):
     orig_arr = np.array(orig_img.convert("RGB"), dtype=np.float32) / 255.0
     den_arr = np.array(denoised_img.convert("RGB"), dtype=np.float32) / 255.0
@@ -418,6 +491,15 @@ def _run_tiled_native_autoencoder(pil_img: Image.Image) -> Image.Image:
             w_sum[y0:y0 + tile, x0:x0 + tile, :] += weight_2d
 
     merged = np.clip(acc[:work_h, :work_w, :] / np.maximum(w_sum[:work_h, :work_w, :], 1e-6), 0.0, 1.0)
+    # Preserve crisp anatomical edges on already clean scans (< 2.5 sigma); keep 100% autoencoder output on noisy scans.
+    work_gray = np.array(work_img.convert("L"), dtype=np.float32)
+    fg_mask = (work_gray >= 5.0) & (work_gray <= 250.0)
+    if int(np.count_nonzero(fg_mask[1:-1, 1:-1])) < 100:
+        fg_mask = np.ones_like(work_gray, dtype=bool)
+    work_noise_sigma = _immerkaer_noise_sigma(work_gray, fg_mask)
+    if work_noise_sigma < 2.5:
+        merged = np.clip(0.65 * merged + 0.35 * src[:work_h, :work_w, :], 0.0, 1.0)
+
     out_img = Image.fromarray(np.rint(merged * 255.0).astype(np.uint8), mode="RGB")
     if (work_w, work_h) != (orig_w, orig_h):
         out_img = out_img.resize((orig_w, orig_h), Image.Resampling.BILINEAR)
@@ -428,19 +510,21 @@ def run_autoencoder_denoising(pil_img: Image.Image):
     t0 = time.perf_counter()
     if models.ae_interp is None:
         elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
-        return None, None, None, elapsed_ms, models.load_errors.get("autoencoder", "Autoencoder model not initialized.")
+        noise_metrics = _estimate_noise_metrics(pil_img, None)
+        return None, None, None, noise_metrics, elapsed_ms, models.load_errors.get("autoencoder", "Autoencoder model not initialized.")
 
     try:
         final_denoised = _run_tiled_native_autoencoder(pil_img)
 
         calc_psnr, calc_ssim = _compute_psnr_ssim(pil_img, final_denoised)
+        noise_metrics = _estimate_noise_metrics(pil_img, final_denoised)
         b64_str = _encode_png_b64(final_denoised)
         elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
-        return b64_str, calc_psnr, calc_ssim, elapsed_ms, None
+        return b64_str, calc_psnr, calc_ssim, noise_metrics, elapsed_ms, None
     except Exception as e:
         elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
         print(f"[AI Service Denoise Error] {e}")
-        return None, None, None, elapsed_ms, str(e)
+        return None, None, None, _estimate_noise_metrics(pil_img, None), elapsed_ms, str(e)
 
 
 def classify_tumour(pil_img: Image.Image, body_part: str, body_part_conf: Optional[float] = None) -> dict:
@@ -533,7 +617,10 @@ def classify_tumour(pil_img: Image.Image, body_part: str, body_part_conf: Option
         }
 
     try:
-        canvas, offset_x, offset_y, new_w, new_h, orig_w, orig_h = letterbox_image(pil_img, 224)
+        # Match 02_Brain_Tumor_Model.ipynb preprocessing: direct resize to 224x224 RGB [0..255]
+        orig_w, orig_h = pil_img.size
+        canvas = pil_img.convert("RGB").resize((224, 224), Image.Resampling.BILINEAR)
+        offset_x, offset_y, new_w, new_h = 0, 0, 224, 224
         # brain_tumor_model has internal Rescaling(1./255), so feed raw float 0..255
         inp_arr = np.array(canvas, dtype=np.float32)
         inp_tensor = np.expand_dims(inp_arr, axis=0)
@@ -544,9 +631,13 @@ def classify_tumour(pil_img: Image.Image, body_part: str, body_part_conf: Option
         models.brain_interp.invoke()
         probs = models.brain_interp.get_tensor(out_info["index"])[0]
 
+        sorted_probs = np.sort(probs)[::-1]
         top_idx = int(np.argmax(probs))
+        top_prob = float(probs[top_idx])
+        second_prob = float(sorted_probs[1]) if len(sorted_probs) > 1 else 0.0
+        margin = top_prob - second_prob
         pred_label = BRAIN_TUMOR_CLASSES[top_idx]
-        conf = round(float(probs[top_idx]) * 100.0, 2)
+        conf = round(top_prob * 100.0, 2)
 
         prob_map = {
             "Glioma": round(float(probs[0]) * 100.0, 2),
@@ -562,7 +653,19 @@ def classify_tumour(pil_img: Image.Image, body_part: str, body_part_conf: Option
         loc_status = "NOT_APPLICABLE"
         loc_warning = None
 
-        if pred_label == "notumor":
+        is_uncertain = (top_prob < 0.60 or margin < 0.10) or (
+            pred_label == "notumor" and (top_prob < 0.65 or margin < 0.15)
+        )
+
+        if is_uncertain:
+            disease_name = "Uncertain Brain MRI Finding (Clinical Review Required)"
+            severity = "Moderate"
+            affected_region = "Indeterminate Cerebral Region"
+            loc_warning = (
+                "Classifier confidence or margin between classes is too low to exclude a lesion reliably. "
+                "Specialist radiological review is recommended."
+            )
+        elif pred_label == "notumor":
             disease_name = "No Brain Tumor Detected"
             severity = "Low"
             affected_region = "Healthy Brain Tissue"
@@ -583,8 +686,8 @@ def classify_tumour(pil_img: Image.Image, body_part: str, body_part_conf: Option
             severity = "Moderate"
             affected_region = "Cerebral Tissue"
 
-        # Generate neural Grad-CAM attention heatmap for suspicious brain tumour findings
-        if pred_label in ("glioma", "meningioma", "pituitary"):
+        # Generate neural Grad-CAM attention heatmap for confident suspicious brain tumour findings
+        if (not is_uncertain) and pred_label in ("glioma", "meningioma", "pituitary"):
             heatmap_b64, overlay_b64, cam_method = generate_brain_gradcam(
                 pil_img, top_idx, offset_x, offset_y, new_w, new_h, orig_w, orig_h
             )
@@ -667,7 +770,7 @@ async def predict_scan(
         try:
             with Image.open(io.BytesIO(raw_bytes)) as test_img:
                 test_img.verify()
-            pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+            pil_img = ImageOps.exif_transpose(Image.open(io.BytesIO(raw_bytes))).convert("RGB")
         except Exception:
             return {
                 "isValidMedicalScan": False,
@@ -701,8 +804,8 @@ async def predict_scan(
         canonical_body_part = bodyPart.strip().capitalize() if (bodyPart and bodyPart.strip()) else pred_body_part.capitalize()
         inferred_scan_type = "MRI" if canonical_body_part in ["Brain"] else "X-Ray"
 
-        # Step 3: Denoising using real autoencoder model
-        denoised_b64, calc_psnr, calc_ssim, denoising_ms, denoise_err = run_autoencoder_denoising(pil_img)
+        # Step 3: Denoising using real autoencoder model + noise metrics
+        denoised_b64, calc_psnr, calc_ssim, noise_metrics, denoising_ms, denoise_err = run_autoencoder_denoising(pil_img)
 
         # Step 4: Tumour / Disease classification + Brain Grad-CAM
         tumour_res = classify_tumour(pil_img, canonical_body_part, bp_conf)
@@ -733,6 +836,11 @@ async def predict_scan(
             "processingTimeMs": processing_time_ms,
             "psnr": calc_psnr,
             "ssim": calc_ssim,
+            "noiseLevel": noise_metrics.get("noiseLevel"),
+            "inputNoiseSigma": noise_metrics.get("inputNoiseSigma"),
+            "outputNoiseSigma": noise_metrics.get("outputNoiseSigma"),
+            "noiseReductionPercent": noise_metrics.get("noiseReductionPercent"),
+            "edgePreservationRatio": noise_metrics.get("edgePreservationRatio"),
             "processingStatus": "COMPLETED",
             "statusMessage": medical_disclaimer,
             "localizationAvailable": tumour_res.get("localizationAvailable", False),

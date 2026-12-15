@@ -112,40 +112,6 @@ fun MedicalTimelineScreen(
                         )
                     )
                 }
-
-                val apptSnap = firestore.collection("appointments")
-                    .whereEqualTo("patientId", uid)
-                    .get()
-                    .await()
-
-                for (doc in apptSnap.documents) {
-                    val data = doc.data ?: continue
-                    val status = data["status"] as? String ?: "Pending"
-                    val docName = data["doctorName"] as? String ?: "Doctor"
-                    val apptDate = data["appointmentDate"] as? String ?: "Upcoming"
-
-                    if (status.equals("Completed", ignoreCase = true)) {
-                        list.add(
-                            TimelineEvent(
-                                title = "Appointment Completed",
-                                description = "Consultation completed with Dr. $docName.",
-                                time = apptDate,
-                                icon = Icons.Default.CheckCircle,
-                                color = Color(0xFF16A34A)
-                            )
-                        )
-                    } else if (status.equals("Follow-up", ignoreCase = true)) {
-                        list.add(
-                            TimelineEvent(
-                                title = "Follow-up Scheduled",
-                                description = "Follow-up consultation set with Dr. $docName.",
-                                time = apptDate,
-                                icon = Icons.Default.Event,
-                                color = Color(0xFF2563EB)
-                            )
-                        )
-                    }
-                }
             }
         } catch (e: Exception) {
             android.util.Log.e("MedicalTimeline", "Error loading timeline: ${e.message}")

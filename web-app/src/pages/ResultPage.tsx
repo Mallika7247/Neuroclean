@@ -37,7 +37,15 @@ export const ResultPage: React.FC<ResultPageProps> = ({
 
   const isBrainMRI = scan.detectedBodyPart?.toLowerCase() === 'brain';
   const statusText = (scan.tumourStatus || scan.diseaseName || '').toLowerCase();
-  const isNoTumour = statusText.includes('no tumor') || statusText.includes('no brain tumor') || statusText.includes('normal');
+  const isUncertain =
+    statusText.includes('uncertain') ||
+    statusText.includes('inconclusive') ||
+    statusText.includes('failed') ||
+    statusText.includes('unavailable') ||
+    statusText.includes('review required');
+  const isNoTumour =
+    !isUncertain &&
+    (statusText.includes('no tumor') || statusText.includes('no brain tumor') || statusText.includes('normal'));
 
   return (
     <div style={{ maxWidth: 980, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 24 }}>
@@ -149,6 +157,17 @@ export const ResultPage: React.FC<ResultPageProps> = ({
               ? `PSNR: ${scan.psnr !== null && scan.psnr !== undefined ? `${scan.psnr} dB` : 'N/A'} • SSIM: ${scan.ssim !== null && scan.ssim !== undefined ? scan.ssim : 'N/A'}`
               : (scan.denoisingError || 'Autoencoder inference could not generate output')}
           </div>
+          {scan.noiseLevel && (
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: 4 }}>
+              Noise: <strong>{scan.noiseLevel}</strong>
+              {scan.inputNoiseSigma !== null && scan.inputNoiseSigma !== undefined && scan.outputNoiseSigma !== null && scan.outputNoiseSigma !== undefined
+                ? ` (${scan.inputNoiseSigma}σ → ${scan.outputNoiseSigma}σ${scan.noiseReductionPercent !== null && scan.noiseReductionPercent !== undefined ? `, -${scan.noiseReductionPercent}%` : ''})`
+                : ''}
+              {scan.edgePreservationRatio !== null && scan.edgePreservationRatio !== undefined
+                ? ` • Edge retention: ${Math.round(scan.edgePreservationRatio * 100)}%`
+                : ''}
+            </div>
+          )}
         </div>
 
         <div className="card" style={{ padding: 18 }}>
@@ -190,6 +209,21 @@ export const ResultPage: React.FC<ResultPageProps> = ({
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* UNCERTAIN / LOW-CONFIDENCE NOTICE FOR BRAIN MRI */}
+      {isBrainMRI && isUncertain && (
+        <div className="card" style={{ backgroundColor: 'var(--status-warning-bg, #FEF3C7)', borderColor: 'var(--status-warning-border, #F59E0B)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, color: 'var(--status-warning-text, #92400E)' }}>
+            <AlertTriangle size={24} />
+            <div>
+              <h3 style={{ fontSize: '1.05rem', fontWeight: 700 }}>Uncertain Finding — Clinical Review Required</h3>
+              <p style={{ fontSize: '0.875rem', marginTop: 2 }}>
+                The classifier confidence or margin between classes is too low to exclude a lesion reliably. Do not treat this result as a normal scan without radiological review.
+              </p>
+            </div>
           </div>
         </div>
       )}

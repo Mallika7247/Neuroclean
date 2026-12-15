@@ -61,14 +61,9 @@ import com.example.neuroclean.screens.ScanComparisonScreen
 import com.example.neuroclean.screens.MedicalTimelineScreen
 import com.example.neuroclean.screens.MedicineTrackerScreen
 import com.example.neuroclean.screens.RecoveryTrackingScreen
-import com.example.neuroclean.model.Doctor
-import com.example.neuroclean.screens.NearbySpecialistsScreen
-import com.example.neuroclean.screens.BookAppointmentScreen
-import com.example.neuroclean.screens.AppointmentHistoryScreen
 import com.example.neuroclean.screens.HistoryScreen
 import com.example.neuroclean.screens.MedicalReportScreen
 import com.example.neuroclean.screens.DoctorDashboardScreen
-import com.example.neuroclean.screens.DoctorAppointmentsScreen
 import com.example.neuroclean.screens.PatientDashboardScreen
 import com.example.neuroclean.screens.AdminDashboardScreen
 import com.example.neuroclean.screens.MriVerificationResult
@@ -76,7 +71,6 @@ import com.example.neuroclean.screens.verifyBrainMriScanDetailed
 import com.example.neuroclean.screens.RoleSelectionScreen
 import com.example.neuroclean.screens.DoctorRegistrationFormScreen
 import com.example.neuroclean.screens.PatientProfileFormScreen
-import com.example.neuroclean.screens.AppointmentDetailsScreen
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.auth.FirebaseAuth
 import android.widget.Toast
@@ -167,8 +161,6 @@ fun NeuroCleanApp(initialNotificationTarget: String? = null) {
     var confidenceValue by remember { mutableFloatStateOf(0f) }
     var detectedBodyPartValue by remember { mutableStateOf("Unknown") }
     var detectedBodyPartConfidenceValue by remember { mutableFloatStateOf(0f) }
-    var selectedDoctorForBooking by remember { mutableStateOf<Doctor?>(null) }
-    var selectedAppointmentIdForDetails by remember { mutableStateOf("") }
     var currentRole by remember { mutableStateOf("Patient") }
     var showExitDialog by remember { mutableStateOf(false) }
 
@@ -420,8 +412,7 @@ fun NeuroCleanApp(initialNotificationTarget: String? = null) {
                     FirebaseAuth.getInstance().signOut()
                     navStack.clear()
                     navStack.add("welcome")
-                },
-                onAppointments = { navigate("doctorAppointments") }
+                }
             )
 
             "patientDashboard" -> PatientDashboardScreen(
@@ -437,8 +428,7 @@ fun NeuroCleanApp(initialNotificationTarget: String? = null) {
                     FirebaseAuth.getInstance().signOut()
                     navStack.clear()
                     navStack.add("welcome")
-                },
-                onAppointments = { navigate("appointmentHistory") }
+                }
             )
 
             "dashboard" -> DashboardScreen(
@@ -579,42 +569,6 @@ fun NeuroCleanApp(initialNotificationTarget: String? = null) {
             )
 
             "recoveryTracking" -> RecoveryTrackingScreen(
-                onBack = { popBackStack() }
-            )
-
-
-
-            "bookAppointment" -> {
-                selectedDoctorForBooking?.let { doctor ->
-                    BookAppointmentScreen(
-                        doctor = doctor,
-                        onBack = { popBackStack() },
-                        onNavigateToHistory = { navigate("appointmentHistory") },
-                        onNavigateHome = { popBackStack() }
-                    )
-                } ?: run {
-                    popBackStack()
-                }
-            }
-
-            "appointmentHistory" -> AppointmentHistoryScreen(
-                onBack = { popBackStack() },
-                onSelectAppointment = { id ->
-                    selectedAppointmentIdForDetails = id
-                    navigate("appointmentDetails")
-                }
-            )
-
-            "doctorAppointments" -> DoctorAppointmentsScreen(
-                onBack = { popBackStack() },
-                onSelectAppointment = { id ->
-                    selectedAppointmentIdForDetails = id
-                    navigate("appointmentDetails")
-                }
-            )
-
-            "appointmentDetails" -> AppointmentDetailsScreen(
-                appointmentId = selectedAppointmentIdForDetails,
                 onBack = { popBackStack() }
             )
 

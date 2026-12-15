@@ -17,10 +17,6 @@ sealed class Screen(val route: String) {
     object HelpCenter : Screen("helpcenter")
     object Settings : Screen("settings")
     object NearbySpecialists : Screen("nearby_specialists")
-    object BookAppointment : Screen("book_appointment")
-    object AppointmentHistory : Screen("appointment_history")
-    object DoctorAppointments : Screen("doctor_appointments")
-    object AppointmentDetails : Screen("appointment_details")
 
     object AdminDashboard : Screen("admin_dashboard")
 }

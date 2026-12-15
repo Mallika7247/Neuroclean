@@ -48,7 +48,9 @@ import java.util.Locale
 
 import com.example.neuroclean.ui.theme.LocalAppColors
 import com.example.neuroclean.i18n.LocalAppStrings
+import com.example.neuroclean.utils.NoiseAssessment
 import com.example.neuroclean.utils.NotificationEngine
+import com.example.neuroclean.utils.assessScanNoise
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
 
@@ -92,6 +94,15 @@ fun ResultScreen(
         mutableIntStateOf(if (denoisedBitmap != null) 1 else 0)
     }
     var sliderFraction by remember(denoisedBitmap, originalBitmap) { mutableFloatStateOf(0.5f) }
+    val noiseAssessment by produceState<NoiseAssessment?>(
+        initialValue = null,
+        key1 = originalBitmap,
+        key2 = denoisedBitmap
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            originalBitmap?.let { assessScanNoise(it, denoisedBitmap) }
+        }
+    }
 
     val confidenceIndicatorColor = when {
         confidence >= 95.0f -> Color(0xFF16A34A) // Green (95–100%)
@@ -112,6 +123,11 @@ fun ResultScreen(
     val currentReportId = remember { reportId.ifEmpty { "report_${System.currentTimeMillis()}_$userId" } }
     val formattedDateTime = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date()) }
 
+    val clinicalMetadata = remember(bodyPart, prediction) {
+        resolveClinicalFindingMetadata(bodyPart, prediction)
+    }
+    val (severity, severityColor, containerColor, affectedRegion, specialist, isHighRisk) = clinicalMetadata
+
     LaunchedEffect(currentReportId) {
         visibleState = true
         // Requirement 9: Log AI Prediction Success
@@ -131,6 +147,12 @@ fun ResultScreen(
         // Persist scan, denoised image, PSNR/SSIM metrics, and PDF report locally so data never vanishes on restart/offline
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
+                val computedNoise = originalBitmap?.let { assessScanNoise(it, denoisedBitmap) }
+                val recSummary = if (clinicalMetadata.isHighRisk) {
+                    "Consultation recommended with a ${clinicalMetadata.specialist}."
+                } else {
+                    "Consult a qualified medical specialist."
+                }
                 val generatedPdf = generatePdfReportFile(
                     context = context,
                     reportId = currentReportId,
@@ -142,12 +164,12 @@ fun ResultScreen(
                     prediction = prediction,
                     tumorType = prediction,
                     confidence = confidence,
-                    severity = if (prediction.contains("glioma", true) || prediction.contains("fracture", true)) "High" else "Low",
-                    affectedRegion = "$bodyPart Anatomical Region",
+                    severity = clinicalMetadata.severity,
+                    affectedRegion = clinicalMetadata.affectedRegion,
                     modelVersion = modelVersion,
                     analysisDuration = "$predictionTimeMs ms",
-                    specialist = if (bodyPart.equals("Chest", true)) "Pulmonologist" else if (bodyPart.equals("Bone", true)) "Orthopedist" else "Neurologist",
-                    recommendations = "AI-assisted screening requires qualified physician review.",
+                    specialist = clinicalMetadata.specialist,
+                    recommendations = recSummary,
                     hospitalNotes = "AI-Assisted Screening Report (Requires Physician Review)",
                     bitmap = denoisedBitmap ?: originalBitmap
                 )
@@ -166,17 +188,22 @@ fun ResultScreen(
                         predictionResult = prediction,
                         tumorType = prediction,
                         confidenceScore = confidence.toDouble(),
-                        severity = if (prediction.contains("glioma", true) || prediction.contains("fracture", true)) "High" else "Low",
-                        brainRegion = "$bodyPart Anatomical Region",
+                        severity = clinicalMetadata.severity,
+                        brainRegion = clinicalMetadata.affectedRegion,
                         modelVersion = modelVersion,
                         analysisDuration = "$predictionTimeMs ms",
-                        recommendedSpecialist = if (bodyPart.equals("Chest", true)) "Pulmonologist" else if (bodyPart.equals("Bone", true)) "Orthopedist" else "Neurologist",
-                        recommendations = "Consult a qualified medical specialist.",
+                        recommendedSpecialist = clinicalMetadata.specialist,
+                        recommendations = recSummary,
                         hospitalNotes = "AI-Assisted Screening Report (Requires Physician Review)",
                         scanType = inferredScanType,
                         bodyPart = bodyPart,
                         psnr = psnr,
                         ssim = ssim,
+                        noiseLevel = computedNoise?.noiseLevel,
+                        inputNoiseSigma = computedNoise?.inputNoiseSigma?.let { kotlin.math.round(it * 100.0) / 100.0 },
+                        outputNoiseSigma = computedNoise?.outputNoiseSigma?.let { kotlin.math.round(it * 100.0) / 100.0 },
+                        noiseReductionPercent = computedNoise?.noiseReductionPercent?.let { kotlin.math.round(it * 10.0) / 10.0 },
+                        edgePreservationRatio = computedNoise?.edgePreservationRatio?.let { kotlin.math.round(it * 1000.0) / 1000.0 },
                         denoisingStatus = denStatus,
                         processingStatus = procStatus,
                         errorMessage = denoisingError
@@ -216,109 +243,6 @@ fun ResultScreen(
             mriImageUrl = mriImageUrl,
             onSuccess = { isSavedToFirebase = true }
         )
-    }
-
-    val (severity, severityColor, containerColor, affectedRegion, specialist, isHighRisk) = remember(bodyPart, prediction) {
-        val cleanBodyPart = bodyPart.trim().lowercase()
-        val cleanPred = prediction.trim().lowercase()
-        when (cleanBodyPart) {
-            "chest" -> {
-                val isPneumonia = cleanPred.contains("pneumonia")
-                Tuple6(
-                    if (isPneumonia) "Moderate to High" else "Low",
-                    if (isPneumonia) Color(0xFFEA580C) else Color(0xFF16A34A),
-                    if (isPneumonia) Color(0xFFFFEDD5) else Color(0xFFDCFCE7),
-                    "Thoracic Cavity & Pulmonary Parenchyma",
-                    "Pulmonologist",
-                    isPneumonia
-                )
-            }
-            "bone" -> {
-                val isFracture = cleanPred.contains("fracture") || cleanPred.contains("deformity")
-                Tuple6(
-                    if (isFracture) "High" else "Low",
-                    if (isFracture) Color(0xFFDC2626) else Color(0xFF16A34A),
-                    if (isFracture) Color(0xFFFEE2E2) else Color(0xFFDCFCE7),
-                    "Skeletal Framework & Articular Joints",
-                    "Orthopedist",
-                    isFracture
-                )
-            }
-            "breast" -> {
-                Tuple6(
-                    "Informational",
-                    Color(0xFF2563EB),
-                    Color(0xFFEFF6FF),
-                    "Mammary Tissue",
-                    "Oncologist",
-                    false
-                )
-            }
-            "skin" -> {
-                Tuple6(
-                    "Informational",
-                    Color(0xFF2563EB),
-                    Color(0xFFEFF6FF),
-                    "Dermatological Surface",
-                    "Dermatologist",
-                    false
-                )
-            }
-            "brain" -> {
-                when {
-                    cleanPred.contains("no tumor") || cleanPred.contains("normal") -> Tuple6(
-                        "Low",
-                        Color(0xFF16A34A),
-                        Color(0xFFDCFCE7),
-                        "Healthy Brain Tissue",
-                        "Neurologist (if symptoms persist)",
-                        false
-                    )
-                    cleanPred.contains("glioma") -> Tuple6(
-                        "High",
-                        Color(0xFFDC2626),
-                        Color(0xFFFEE2E2),
-                        "Cerebral Cortex / Glial Cells",
-                        "Neurosurgeon + Neurologist",
-                        true
-                    )
-                    cleanPred.contains("meningioma") -> Tuple6(
-                        "Moderate",
-                        Color(0xFFEA580C),
-                        Color(0xFFFFEDD5),
-                        "Meningeal Membranes",
-                        "Neurosurgeon",
-                        true
-                    )
-                    cleanPred.contains("pituitary") -> Tuple6(
-                        "Moderate",
-                        Color(0xFFEA580C),
-                        Color(0xFFFFEDD5),
-                        "Sella Turcica / Pituitary Gland",
-                        "Endocrinologist + Neurosurgeon",
-                        true
-                    )
-                    else -> Tuple6(
-                        "Moderate",
-                        Color(0xFFEA580C),
-                        Color(0xFFFFEDD5),
-                        "Cerebral Region",
-                        "Neurologist",
-                        true
-                    )
-                }
-            }
-            else -> {
-                Tuple6(
-                    "Informational",
-                    Color(0xFF2563EB),
-                    Color(0xFFEFF6FF),
-                    "General Medical Domain",
-                    "Medical Specialist",
-                    false
-                )
-            }
-        }
     }
 
     val recommendationsText = if (isHighRisk)
@@ -645,6 +569,48 @@ fun ResultScreen(
                             )
                         }
                     }
+
+                    noiseAssessment?.let { assessment ->
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = appColors.background
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text("Input Noise Assessment", fontSize = 11.sp, color = appColors.textSecondary)
+                                    Text(
+                                        text = if (assessment.outputNoiseSigma != null && assessment.noiseReductionPercent != null) {
+                                            "${assessment.noiseLevel} (${String.format(Locale.US, "%.1f", assessment.inputNoiseSigma)}σ → ${String.format(Locale.US, "%.1f", assessment.outputNoiseSigma)}σ, -${String.format(Locale.US, "%.0f", assessment.noiseReductionPercent)}%)"
+                                        } else {
+                                            "${assessment.noiseLevel} (${String.format(Locale.US, "%.1f", assessment.inputNoiseSigma)}σ)"
+                                        },
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = appColors.textPrimary
+                                    )
+                                }
+                                assessment.edgePreservationRatio?.let { edgeRatio ->
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text("Edge Retention", fontSize = 11.sp, color = appColors.textSecondary)
+                                        Text(
+                                            text = "${(edgeRatio * 100.0).toInt()}%",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = appColors.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -704,9 +670,19 @@ fun ResultScreen(
                             color = if (isBrainDomain) containerColor else Color(0xFFEFF6FF),
                             shape = RoundedCornerShape(12.dp)
                         ) {
+                            val lowerPredBadge = prediction.lowercase()
+                            val isUncertainBadge = lowerPredBadge.contains("uncertain") ||
+                                lowerPredBadge.contains("inconclusive") ||
+                                lowerPredBadge.contains("failed") ||
+                                lowerPredBadge.contains("unavailable") ||
+                                lowerPredBadge.contains("review required")
                             Text(
                                 text = if (isBrainDomain) {
-                                    if (prediction.lowercase().contains("no tumor") || prediction.lowercase().contains("normal")) "NORMAL" else "ALERT: $severity"
+                                    when {
+                                        isUncertainBadge -> "REVIEW REQUIRED"
+                                        lowerPredBadge.contains("no tumor") || lowerPredBadge.contains("no brain tumor") || lowerPredBadge.contains("normal") -> "NORMAL"
+                                        else -> "ALERT: $severity"
+                                    }
                                 } else {
                                     "${bodyPart.uppercase()} DOMAIN"
                                 },
@@ -726,8 +702,17 @@ fun ResultScreen(
                         text = when {
                             isBrainDomain -> {
                                 val lowerPred = prediction.lowercase()
+                                val isUncertainHeadline = lowerPred.contains("uncertain") ||
+                                    lowerPred.contains("inconclusive") ||
+                                    lowerPred.contains("failed") ||
+                                    lowerPred.contains("unavailable") ||
+                                    lowerPred.contains("review required")
                                 val isTumor = lowerPred.contains("glioma") || lowerPred.contains("meningioma") || lowerPred.contains("pituitary")
-                                if (isTumor) "Tumor Status: Tumor Detected ($prediction)" else "Tumor Status: No Tumor Detected"
+                                when {
+                                    isTumor -> "Tumor Status: Tumor Detected ($prediction)"
+                                    isUncertainHeadline -> "Tumor Status: Uncertain / Clinical Review Required"
+                                    else -> "Tumor Status: No Tumor Detected"
+                                }
                             }
                             isChestOrBone -> "Detection: $prediction"
                             else -> "Body Part: ${bodyPart.replaceFirstChar { it.uppercase() }}"
@@ -1352,28 +1337,10 @@ private fun saveAnalysisToFirebase(
     val firestore = FirebaseFirestore.getInstance()
     val formattedDateTime = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
 
-    val (severity, _, _, affectedRegion) = when (prediction.trim().lowercase()) {
-        "no tumor", "normal", "no brain tumor detected." -> Tuple4("Low", "", "", "Healthy Brain Tissue")
-        "glioma" -> Tuple4("High", "", "", "Cerebral Cortex / Glial Cells")
-        "meningioma" -> Tuple4("Moderate", "", "", "Meningeal Membranes")
-        "pituitary" -> Tuple4("Moderate", "", "", "Sella Turcica / Pituitary Gland")
-        else -> if (bodyPart.equals("Chest", true)) {
-            Tuple4(if (prediction.contains("pneumonia", true)) "Moderate to High" else "Low", "", "", "Thoracic Cavity")
-        } else if (bodyPart.equals("Bone", true)) {
-            Tuple4(if (prediction.contains("fracture", true)) "High" else "Low", "", "", "Skeletal Framework")
-        } else {
-            Tuple4("Informational", "", "", "$bodyPart Anatomical Region")
-        }
-    }
-
-    val specialist = when {
-        bodyPart.equals("Chest", true) -> "Pulmonologist"
-        bodyPart.equals("Bone", true) -> "Orthopedist"
-        prediction.trim().lowercase() == "glioma" -> "Neurosurgeon & Neuro-Oncologist"
-        prediction.trim().lowercase() == "meningioma" -> "Neurosurgeon"
-        prediction.trim().lowercase() == "pituitary" -> "Endocrinologist & Neurosurgeon"
-        else -> "General Neurologist / Radiologist"
-    }
+    val clinicalMeta = resolveClinicalFindingMetadata(bodyPart, prediction)
+    val severity = clinicalMeta.severity
+    val affectedRegion = clinicalMeta.affectedRegion
+    val specialist = clinicalMeta.specialist
 
     fun saveFirestoreRecord(imageUrl: String = "", denoisedUrl: String = "", highlightedUrl: String = "") {
         val primaryUrl = denoisedUrl.ifBlank { imageUrl }
@@ -1839,5 +1806,124 @@ fun printMedicalReportPdf(context: Context, pdfFile: java.io.File) {
         }
     } catch (e: Exception) {
         Toast.makeText(context, "Print Error: ${e.message}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+internal data class ClinicalFindingMetadata(
+    val severity: String,
+    val severityColor: Color,
+    val containerColor: Color,
+    val affectedRegion: String,
+    val specialist: String,
+    val isHighRisk: Boolean
+)
+
+internal fun resolveClinicalFindingMetadata(bodyPart: String, prediction: String): ClinicalFindingMetadata {
+    val cleanBodyPart = bodyPart.trim().lowercase()
+    val cleanPred = prediction.trim().lowercase()
+    return when (cleanBodyPart) {
+        "chest" -> {
+            val isPneumonia = cleanPred.contains("pneumonia")
+            ClinicalFindingMetadata(
+                severity = if (isPneumonia) "Moderate to High" else "Low",
+                severityColor = if (isPneumonia) Color(0xFFEA580C) else Color(0xFF16A34A),
+                containerColor = if (isPneumonia) Color(0xFFFFEDD5) else Color(0xFFDCFCE7),
+                affectedRegion = "Thoracic Cavity & Pulmonary Parenchyma",
+                specialist = "Pulmonologist",
+                isHighRisk = isPneumonia
+            )
+        }
+        "bone" -> {
+            val isFracture = cleanPred.contains("fracture") || cleanPred.contains("deformity")
+            ClinicalFindingMetadata(
+                severity = if (isFracture) "High" else "Low",
+                severityColor = if (isFracture) Color(0xFFDC2626) else Color(0xFF16A34A),
+                containerColor = if (isFracture) Color(0xFFFEE2E2) else Color(0xFFDCFCE7),
+                affectedRegion = "Skeletal Framework & Articular Joints",
+                specialist = "Orthopedist",
+                isHighRisk = isFracture
+            )
+        }
+        "breast" -> ClinicalFindingMetadata(
+            severity = "Informational",
+            severityColor = Color(0xFF2563EB),
+            containerColor = Color(0xFFEFF6FF),
+            affectedRegion = "Mammary Tissue",
+            specialist = "Oncologist",
+            isHighRisk = false
+        )
+        "skin" -> ClinicalFindingMetadata(
+            severity = "Informational",
+            severityColor = Color(0xFF2563EB),
+            containerColor = Color(0xFFEFF6FF),
+            affectedRegion = "Dermatological Surface",
+            specialist = "Dermatologist",
+            isHighRisk = false
+        )
+        "brain" -> {
+            val isUncertainPred = cleanPred.contains("uncertain") ||
+                cleanPred.contains("inconclusive") ||
+                cleanPred.contains("failed") ||
+                cleanPred.contains("unavailable") ||
+                cleanPred.contains("review required")
+            when {
+                isUncertainPred -> ClinicalFindingMetadata(
+                    severity = "Review Required",
+                    severityColor = Color(0xFFD97706),
+                    containerColor = Color(0xFFFEF3C7),
+                    affectedRegion = "Indeterminate Cerebral Region",
+                    specialist = "Neurologist / Radiologist Review",
+                    isHighRisk = true
+                )
+                cleanPred.contains("no tumor") || cleanPred.contains("no brain tumor") || cleanPred.contains("normal") -> ClinicalFindingMetadata(
+                    severity = "Low",
+                    severityColor = Color(0xFF16A34A),
+                    containerColor = Color(0xFFDCFCE7),
+                    affectedRegion = "Healthy Brain Tissue",
+                    specialist = "Neurologist (if symptoms persist)",
+                    isHighRisk = false
+                )
+                cleanPred.contains("glioma") -> ClinicalFindingMetadata(
+                    severity = "High",
+                    severityColor = Color(0xFFDC2626),
+                    containerColor = Color(0xFFFEE2E2),
+                    affectedRegion = "Cerebral Cortex / Glial Cells",
+                    specialist = "Neurosurgeon + Neurologist",
+                    isHighRisk = true
+                )
+                cleanPred.contains("meningioma") -> ClinicalFindingMetadata(
+                    severity = "Moderate",
+                    severityColor = Color(0xFFEA580C),
+                    containerColor = Color(0xFFFFEDD5),
+                    affectedRegion = "Meningeal Membranes",
+                    specialist = "Neurosurgeon",
+                    isHighRisk = true
+                )
+                cleanPred.contains("pituitary") -> ClinicalFindingMetadata(
+                    severity = "Moderate",
+                    severityColor = Color(0xFFEA580C),
+                    containerColor = Color(0xFFFFEDD5),
+                    affectedRegion = "Sella Turcica / Pituitary Gland",
+                    specialist = "Endocrinologist + Neurosurgeon",
+                    isHighRisk = true
+                )
+                else -> ClinicalFindingMetadata(
+                    severity = "Moderate",
+                    severityColor = Color(0xFFEA580C),
+                    containerColor = Color(0xFFFFEDD5),
+                    affectedRegion = "Cerebral Region",
+                    specialist = "Neurologist",
+                    isHighRisk = true
+                )
+            }
+        }
+        else -> ClinicalFindingMetadata(
+            severity = "Informational",
+            severityColor = Color(0xFF2563EB),
+            containerColor = Color(0xFFEFF6FF),
+            affectedRegion = "General Medical Domain",
+            specialist = "Medical Specialist",
+            isHighRisk = false
+        )
     }
 }

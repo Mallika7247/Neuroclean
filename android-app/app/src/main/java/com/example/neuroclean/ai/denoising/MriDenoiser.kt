@@ -297,6 +297,10 @@ class TFliteMriDenoiser : MriDenoiser {
             Log.w(TAG, "Autoencoder output contained $nonFinitePixels non-finite pixels; preserved local input fallback for affected pixels.")
         }
 
+        // Preserve sharp anatomical details on already clean scans (< 2.5 sigma); keep 100% pure autoencoder output on noisy scans.
+        val inputSigma = com.example.neuroclean.utils.estimateForegroundNoiseSigma(bitmap)
+        val blendCleanInput = inputSigma < 2.5
+
         val outPixels = IntArray(width * height)
         for (y in 0 until height) {
             val padRow = y * padW
@@ -304,9 +308,15 @@ class TFliteMriDenoiser : MriDenoiser {
             for (x in 0 until width) {
                 val pIdx = padRow + x
                 val w = wSum[pIdx].coerceAtLeast(1e-6f)
-                val r = ((accR[pIdx] / w) * 255.0f).roundToInt().coerceIn(0, 255)
-                val g = ((accG[pIdx] / w) * 255.0f).roundToInt().coerceIn(0, 255)
-                val b = ((accB[pIdx] / w) * 255.0f).roundToInt().coerceIn(0, 255)
+                val aeR = (accR[pIdx] / w).coerceIn(0.0f, 1.0f)
+                val aeG = (accG[pIdx] / w).coerceIn(0.0f, 1.0f)
+                val aeB = (accB[pIdx] / w).coerceIn(0.0f, 1.0f)
+                val outR = if (blendCleanInput) 0.65f * aeR + 0.35f * srcR[pIdx] else aeR
+                val outG = if (blendCleanInput) 0.65f * aeG + 0.35f * srcG[pIdx] else aeG
+                val outB = if (blendCleanInput) 0.65f * aeB + 0.35f * srcB[pIdx] else aeB
+                val r = (outR * 255.0f).roundToInt().coerceIn(0, 255)
+                val g = (outG * 255.0f).roundToInt().coerceIn(0, 255)
+                val b = (outB * 255.0f).roundToInt().coerceIn(0, 255)
                 outPixels[outRow + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
         }

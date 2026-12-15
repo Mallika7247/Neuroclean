@@ -346,7 +346,7 @@ fun RoleSelectionScreen(
                 Column {
                     Text("Doctor", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
                     Spacer(Modifier.height(4.dp))
-                    Text("Analyze MRI scans, manage appointments & issue reviews", fontSize = 12.sp, color = appColors.textSecondary)
+                    Text("Analyze MRI scans, view denoising metrics & clinical reports", fontSize = 12.sp, color = appColors.textSecondary)
                 }
             }
         }

@@ -110,13 +110,7 @@ object BackendSyncClient {
         false
     }
 
-    suspend fun pushScan(
-        context: Context,
-        item: MedicalReportItem
-    ): Boolean = withContext(Dispatchers.IO) {
-        val token = getToken(context)
-        if (token.isBlank()) return@withContext false
-
+    internal fun buildSyncFields(item: MedicalReportItem): LinkedHashMap<String, String> {
         val fields = linkedMapOf(
             "reportId" to item.reportId,
             "clientRequestId" to item.reportId,
@@ -132,7 +126,23 @@ object BackendSyncClient {
         )
         item.psnr?.let { fields["psnr"] = it.toString() }
         item.ssim?.let { fields["ssim"] = it.toString() }
+        item.noiseLevel?.takeIf { it.isNotBlank() }?.let { fields["noiseLevel"] = it }
+        item.inputNoiseSigma?.let { fields["inputNoiseSigma"] = it.toString() }
+        item.outputNoiseSigma?.let { fields["outputNoiseSigma"] = it.toString() }
+        item.noiseReductionPercent?.let { fields["noiseReductionPercent"] = it.toString() }
+        item.edgePreservationRatio?.let { fields["edgePreservationRatio"] = it.toString() }
         item.errorMessage?.let { fields["errorMessage"] = it }
+        return fields
+    }
+
+    suspend fun pushScan(
+        context: Context,
+        item: MedicalReportItem
+    ): Boolean = withContext(Dispatchers.IO) {
+        val token = getToken(context)
+        if (token.isBlank()) return@withContext false
+
+        val fields = buildSyncFields(item)
 
         val files = mutableMapOf<String, File>()
         File(item.originalPath).takeIf { item.originalPath.isNotBlank() && it.exists() }?.let { files["original"] = it }
@@ -260,6 +270,11 @@ object BackendSyncClient {
                         bodyPart = bodyPart,
                         psnr = if (o.has("psnr") && !o.isNull("psnr")) o.optDouble("psnr") else null,
                         ssim = if (o.has("ssim") && !o.isNull("ssim")) o.optDouble("ssim") else null,
+                        noiseLevel = o.optString("noiseLevel").takeIf { it.isNotBlank() && it != "null" },
+                        inputNoiseSigma = if (o.has("inputNoiseSigma") && !o.isNull("inputNoiseSigma")) o.optDouble("inputNoiseSigma") else null,
+                        outputNoiseSigma = if (o.has("outputNoiseSigma") && !o.isNull("outputNoiseSigma")) o.optDouble("outputNoiseSigma") else null,
+                        noiseReductionPercent = if (o.has("noiseReductionPercent") && !o.isNull("noiseReductionPercent")) o.optDouble("noiseReductionPercent") else null,
+                        edgePreservationRatio = if (o.has("edgePreservationRatio") && !o.isNull("edgePreservationRatio")) o.optDouble("edgePreservationRatio") else null,
                         denoisingStatus = o.optString("denoisingStatus", if (denUrl.isNotBlank()) "COMPLETED" else "FAILED"),
                         processingStatus = o.optString("processingStatus", "COMPLETED"),
                         errorMessage = o.optString("errorMessage").takeIf { it.isNotBlank() && it != "null" },

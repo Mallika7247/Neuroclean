@@ -41,7 +41,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.neuroclean.ui.theme.LocalAppColors
-import com.example.neuroclean.model.Appointment
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -190,14 +189,12 @@ fun DoctorDashboardScreen(
     onHelp: () -> Unit,
     onSettings: () -> Unit,
     onProfile: () -> Unit,
-    onLogout: () -> Unit,
-    onAppointments: () -> Unit = {}
+    onLogout: () -> Unit
 ) {
     val appColors = LocalAppColors.current
     val strings = com.example.neuroclean.i18n.LocalAppStrings.current
     val context = LocalContext.current
     var reports by remember { mutableStateOf<List<MedicalReportItem>>(emptyList()) }
-    var doctorAppointments by remember { mutableStateOf<List<Appointment>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var isRefreshing by remember { mutableStateOf(false) }
 
@@ -210,11 +207,6 @@ fun DoctorDashboardScreen(
     val auth = FirebaseAuth.getInstance()
     val uid = remember { auth.currentUser?.uid ?: "doc_default" }
     val doctorName = remember { auth.currentUser?.displayName ?: auth.currentUser?.email?.substringBefore("@") ?: "Doctor" }
-
-    val todayDateStr = remember {
-        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-        sdf.format(Date())
-    }
 
     // Sync doctor document
     LaunchedEffect(uid) {
@@ -269,7 +261,7 @@ fun DoctorDashboardScreen(
                             age = data["age"] as? String ?: "Not specified",
                             gender = data["gender"] as? String ?: "Not specified",
                             dateTime = data["dateTime"] as? String ?: (data["uploadDateTime"]?.toString() ?: ""),
-                            predictionResult = data["predictionResult"] as? String ?: "Pending Review",
+                            predictionResult = data["predictionResult"] as? String ?: "Analysis Complete",
                             tumorType = data["tumorType"] as? String ?: "Unspecified",
                             confidenceScore = (data["confidenceScore"] as? Number)?.toDouble() ?: 0.0,
                             severity = data["severity"] as? String ?: "Informational",
@@ -298,47 +290,14 @@ fun DoctorDashboardScreen(
         onDispose { listener.remove() }
     }
 
-    // Real-time appointments listener for Doctor
-    DisposableEffect(uid) {
-        val firestore = FirebaseFirestore.getInstance()
-        val listener = firestore.collection("appointments")
-            .addSnapshotListener { snapshot, _ ->
-                if (snapshot != null) {
-                    val list = snapshot.documents.mapNotNull { doc ->
-                        val data = doc.data ?: return@mapNotNull null
-                        Appointment(
-                            appointmentId = doc.id,
-                            patientId = data["patientId"] as? String ?: "",
-                            doctorId = data["doctorId"] as? String ?: "",
-                            patientName = data["patientName"] as? String ?: "Patient",
-                            doctorName = data["doctorName"] as? String ?: "",
-                            appointmentDate = data["appointmentDate"] as? String ?: "",
-                            appointmentTime = data["appointmentTime"] as? String ?: "",
-                            appointmentStatus = data["appointmentStatus"] as? String ?: (data["status"] as? String ?: "Pending")
-                        )
-                    }
-                    doctorAppointments = list
-                }
-            }
-        onDispose { listener.remove() }
-    }
-
     // Dynamic Real-time Calculations for Doctor Dashboard
-    val totalPatients = remember(reports, doctorAppointments) {
-        (reports.map { it.patientName } + doctorAppointments.map { it.patientName })
+    val totalPatients = remember(reports) {
+        reports.map { it.patientName }
             .filter { it.isNotBlank() && !it.startsWith("P-") }
             .distinct().size.coerceAtLeast(reports.map { it.patientId }.distinct().size)
     }
-    val todaysAppointmentsCount = remember(doctorAppointments, todayDateStr) {
-        doctorAppointments.count { it.appointmentDate == todayDateStr }
-    }
-    val pendingReviewsCount = remember(reports) { reports.count { !it.isReviewed } }
-    val reviewedReportsCount = remember(reports) { reports.count { it.isReviewed } }
     val criticalCasesCount = remember(reports) {
         reports.count { it.confidenceScore > 90.0 || it.severity.lowercase() in listOf("high", "critical") }
-    }
-    val pendingAppointmentRequests = remember(doctorAppointments) {
-        doctorAppointments.count { it.appointmentStatus in listOf("Pending", "Rescheduled") }
     }
 
     val filteredReports = remember(searchQuery, selectedFilter, reports) {
@@ -348,8 +307,6 @@ fun DoctorDashboardScreen(
                     item.reportId.lowercase().contains(searchQuery.trim().lowercase())
 
             val matchesFilter = when (selectedFilter) {
-                "Pending" -> !item.isReviewed
-                "Reviewed" -> item.isReviewed
                 "Critical" -> item.confidenceScore > 90.0 || item.severity.lowercase() in listOf("high", "critical")
                 else -> true
             }
@@ -461,32 +418,16 @@ fun DoctorDashboardScreen(
 
             Spacer(Modifier.height(18.dp))
 
-            // Doctor Primary Actions
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            // Doctor Primary Action
+            Button(
+                onClick = onUpload,
+                modifier = Modifier.fillMaxWidth().height(54.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = appColors.primary)
             ) {
-                Button(
-                    onClick = onUpload,
-                    modifier = Modifier.weight(1f).height(54.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = appColors.primary)
-                ) {
-                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(strings.navUpload, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
-
-                Button(
-                    onClick = onAppointments,
-                    modifier = Modifier.weight(1f).height(54.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D9488))
-                ) {
-                    Icon(Icons.Default.Event, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("${strings.myAppointmentsTitle} ($pendingAppointmentRequests)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
+                Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(strings.navUpload, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
 
             Spacer(Modifier.height(10.dp))
@@ -541,46 +482,14 @@ fun DoctorDashboardScreen(
                     modifier = Modifier.weight(1f)
                 )
                 DoctorStatCard(
-                    title = "Today's Appointments",
-                    value = "$todaysAppointmentsCount",
-                    subtitle = "Scheduled Today",
-                    icon = Icons.Default.CalendarToday,
-                    accentColor = Color(0xFF7C3AED),
+                    title = "Critical Cases",
+                    value = "$criticalCasesCount",
+                    subtitle = "High Risk / Confidence >90%",
+                    icon = Icons.Default.Warning,
+                    accentColor = Color(0xFFDC2626),
                     modifier = Modifier.weight(1f)
                 )
             }
-
-            Spacer(Modifier.height(12.dp))
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                DoctorStatCard(
-                    title = "Pending Reviews",
-                    value = "$pendingReviewsCount",
-                    subtitle = "Awaiting Review",
-                    icon = Icons.Default.PendingActions,
-                    accentColor = Color(0xFFD97706),
-                    modifier = Modifier.weight(1f)
-                )
-                DoctorStatCard(
-                    title = "Completed Reviews",
-                    value = "$reviewedReportsCount",
-                    subtitle = "Fully Verified",
-                    icon = Icons.Default.TaskAlt,
-                    accentColor = Color(0xFF16A34A),
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            DoctorStatCard(
-                title = "Critical Cases",
-                value = "$criticalCasesCount",
-                subtitle = "High Risk / Confidence >90%",
-                icon = Icons.Default.Warning,
-                accentColor = Color(0xFFDC2626),
-                modifier = Modifier.fillMaxWidth()
-            )
 
             Spacer(Modifier.height(24.dp))
 
@@ -615,7 +524,7 @@ fun DoctorDashboardScreen(
             Spacer(Modifier.height(12.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("All", "Pending", "Reviewed", "Critical").forEach { filter ->
+                listOf("All", "Critical").forEach { filter ->
                     FilterChip(
                         selected = selectedFilter == filter,
                         onClick = { selectedFilter = filter },
@@ -678,7 +587,7 @@ fun DoctorDashboardScreen(
 
 /**
  * Role-Based Patient Dashboard Composable.
- * Shows ONLY patient-specific info (My Scans, My Reports, My Appointment History, Upcoming Appointment, Last Scan Date, Pending Reports, AI Health Summary, Notifications, AI Health Assistant).
+ * Shows ONLY patient-specific info (My Scans, My Reports, Last Scan Date, AI Health Summary, Notifications, AI Health Assistant).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -690,8 +599,7 @@ fun PatientDashboardScreen(
     onHelp: () -> Unit,
     onSettings: () -> Unit,
     onProfile: () -> Unit,
-    onLogout: () -> Unit,
-    onAppointments: (() -> Unit)? = null
+    onLogout: () -> Unit
 ) {
     val appColors = LocalAppColors.current
     val strings = com.example.neuroclean.i18n.LocalAppStrings.current
@@ -701,7 +609,6 @@ fun PatientDashboardScreen(
     val patientName = remember { auth.currentUser?.displayName ?: auth.currentUser?.email?.substringBefore("@") ?: "Patient" }
 
     var reports by remember { mutableStateOf<List<MedicalReportItem>>(emptyList()) }
-    var patientAppointments by remember { mutableStateOf<List<Appointment>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var isRefreshing by remember { mutableStateOf(false) }
 
@@ -757,7 +664,7 @@ fun PatientDashboardScreen(
                             age = data["age"] as? String ?: "Not specified",
                             gender = data["gender"] as? String ?: "Not specified",
                             dateTime = data["dateTime"] as? String ?: (data["uploadDateTime"]?.toString() ?: ""),
-                            predictionResult = data["predictionResult"] as? String ?: "Pending Review",
+                            predictionResult = data["predictionResult"] as? String ?: "Analysis Complete",
                             tumorType = data["tumorType"] as? String ?: "Unspecified",
                             confidenceScore = (data["confidenceScore"] as? Number)?.toDouble() ?: 0.0,
                             severity = data["severity"] as? String ?: "Informational",
@@ -786,42 +693,10 @@ fun PatientDashboardScreen(
         onDispose { listener.remove() }
     }
 
-    // 2. Real-time patient's own appointments listener
-    DisposableEffect(patientUid) {
-        val firestore = FirebaseFirestore.getInstance()
-        val listener = firestore.collection("appointments")
-            .whereEqualTo("patientId", patientUid)
-            .addSnapshotListener { snapshot, _ ->
-                if (snapshot != null) {
-                    val list = snapshot.documents.mapNotNull { doc ->
-                        val data = doc.data ?: return@mapNotNull null
-                        Appointment(
-                            appointmentId = doc.id,
-                            patientId = data["patientId"] as? String ?: "",
-                            doctorId = data["doctorId"] as? String ?: "",
-                            patientName = data["patientName"] as? String ?: "",
-                            doctorName = data["doctorName"] as? String ?: "",
-                            specialization = data["specialization"] as? String ?: "Neurologist",
-                            appointmentDate = data["appointmentDate"] as? String ?: "",
-                            appointmentTime = data["appointmentTime"] as? String ?: "",
-                            appointmentStatus = data["appointmentStatus"] as? String ?: (data["status"] as? String ?: "Pending"),
-                            consultationType = data["consultationType"] as? String ?: "In-Person Clinic Visit"
-                        )
-                    }
-                    patientAppointments = list
-                }
-            }
-        onDispose { listener.remove() }
-    }
-
     // Patient Calculations (Strictly for logged-in user)
     val localStats = remember(reports) { com.example.neuroclean.repository.LocalScanStore.computeStats(reports) }
-    val upcomingAppointment = remember(patientAppointments) {
-        patientAppointments.firstOrNull { it.appointmentStatus in listOf("Pending", "Accepted", "Rescheduled") }
-    }
     val myScansCount = localStats.totalScans
     val myReportsCount = localStats.totalReports
-    val pendingReportsCount = remember(reports) { reports.count { !it.isReviewed && !it.processingStatus.equals("FAILED", true) } }
     val lastScanDateStr = remember(reports) {
         reports.firstOrNull()?.dateTime ?: "No Scans Uploaded"
     }
@@ -922,72 +797,7 @@ fun PatientDashboardScreen(
 
             Spacer(Modifier.height(18.dp))
 
-            // 1. Upcoming Appointment Card
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = appColors.primaryLight,
-                border = BorderStroke(1.dp, appColors.cardBorder)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Event, contentDescription = null, tint = appColors.primary, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Upcoming Appointment", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = appColors.primary)
-                        }
-                        val appt = upcomingAppointment
-                        if (appt != null) {
-                            Surface(
-                                color = appColors.primary,
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(
-                                    text = appt.appointmentStatus,
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
-                    val appt = upcomingAppointment
-                    if (appt != null) {
-                        Text(appt.doctorName, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
-                        Text(
-                            "${appt.appointmentDate} at ${appt.appointmentTime} • ${appt.consultationType}",
-                            fontSize = 13.sp,
-                            color = appColors.textSecondary
-                        )
-                    } else {
-                        Text("No upcoming consultations scheduled.", fontSize = 13.sp, color = appColors.textSecondary)
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-
-                    OutlinedButton(
-                        onClick = { onAppointments?.invoke() },
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF2563EB)),
-                        border = BorderStroke(1.dp, Color(0xFF93C5FD))
-                    ) {
-                        Text("My Appointment History", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(18.dp))
-
-            // 2. Patient Statistics Grid (My Scans, My Reports, Pending Reports, Last Scan Date)
+            // Patient Statistics Grid (My Scans, My Reports, Last Scan Date)
             Text(strings.myHealthOverview, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = appColors.textPrimary)
             Spacer(Modifier.height(10.dp))
 
@@ -1012,24 +822,14 @@ fun PatientDashboardScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DoctorStatCard(
-                    title = "Pending Reports",
-                    value = "$pendingReportsCount",
-                    subtitle = "Awaiting Doctor",
-                    icon = Icons.Default.PendingActions,
-                    accentColor = Color(0xFFD97706),
-                    modifier = Modifier.weight(1f)
-                )
-                DoctorStatCard(
-                    title = "Last MRI Scan",
-                    value = lastScanDateStr,
-                    subtitle = "Latest Upload",
-                    icon = Icons.Default.History,
-                    accentColor = Color(0xFF7C3AED),
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            DoctorStatCard(
+                title = "Last MRI Scan",
+                value = lastScanDateStr,
+                subtitle = "Latest Upload",
+                icon = Icons.Default.History,
+                accentColor = Color(0xFF7C3AED),
+                modifier = Modifier.fillMaxWidth()
+            )
 
             Spacer(Modifier.height(20.dp))
 
@@ -1701,9 +1501,6 @@ fun DoctorReportCard(
         else -> Color(0xFF16A34A)
     }
 
-    val reviewStatusText = if (report.isReviewed) "Reviewed & Verified" else "Pending Review"
-    val reviewStatusColor = if (report.isReviewed) Color(0xFF16A34A) else Color(0xFFD97706)
-
     GlassmorphicCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -1772,20 +1569,6 @@ fun DoctorReportCard(
                         )
                     }
                 }
-
-                // Review Status Badge
-                Surface(
-                    color = reviewStatusColor.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(
-                        text = reviewStatusText,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = reviewStatusColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
             }
 
             Spacer(Modifier.height(12.dp))
@@ -1824,9 +1607,6 @@ fun DoctorReportDetailDialog(
     onDismiss: () -> Unit,
     onDownloadPdf: () -> Unit
 ) {
-    val context = LocalContext.current
-    var showReviewModal by remember { mutableStateOf(false) }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -1854,44 +1634,17 @@ fun DoctorReportDetailDialog(
                 DoctorReportRow("AI Model Version", report.modelVersion)
                 DoctorReportRow("Analysis Duration", report.analysisDuration)
                 DoctorReportRow("Recommended Specialist", report.recommendedSpecialist)
-
-                if (report.isReviewed) {
-                    Spacer(Modifier.height(10.dp))
-                    HorizontalDivider(color = Color(0xFFE2E8F0))
-                    Spacer(Modifier.height(8.dp))
-                    Text("Doctor Clinical Review", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFF2563EB))
-                    Spacer(Modifier.height(4.dp))
-                    DoctorReportRow("Reviewing Doctor", report.doctorName.ifBlank { "Dr. Sarah Jenkins" })
-                    DoctorReportRow("Review Date", report.reviewDate.ifBlank { "July 29, 2026" })
-                    DoctorReportRow("Diagnosis", report.diagnosis.ifBlank { report.predictionResult })
-                    DoctorReportRow("Doctor Notes", report.doctorNotes.ifBlank { report.hospitalNotes })
-                    DoctorReportRow("Recommendations", report.recommendations)
-                    DoctorReportRow("Follow-up Required", if (report.followUpRequired) "Yes (Immediate)" else "No (Routine)")
-                }
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Requirement 1 & 2: Doctor Review Button
-                Button(
-                    onClick = { showReviewModal = true },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A))
-                ) {
-                    Icon(Icons.Default.RateReview, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (report.isReviewed) "Edit Review" else "Submit Review", fontWeight = FontWeight.Bold)
-                }
-
-                Button(
-                    onClick = onDownloadPdf,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("PDF", fontWeight = FontWeight.Bold)
-                }
+            Button(
+                onClick = onDownloadPdf,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))
+            ) {
+                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("PDF", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -1905,156 +1658,6 @@ fun DoctorReportDetailDialog(
         shape = RoundedCornerShape(24.dp),
         containerColor = Color.White
     )
-
-    // Requirements 2, 3, 5 & 6: Doctor Review Modal Dialog
-    if (showReviewModal) {
-        var diagnosisInput by remember { mutableStateOf(report.diagnosis.ifBlank { report.predictionResult }) }
-        var doctorNotesInput by remember { mutableStateOf(report.doctorNotes.ifBlank { report.hospitalNotes }) }
-        var recommendationsInput by remember { mutableStateOf(report.recommendations) }
-        var followUpInput by remember { mutableStateOf(report.followUpRequired) }
-        var isSaving by remember { mutableStateOf(false) }
-
-        val auth = FirebaseAuth.getInstance()
-        val docName = auth.currentUser?.displayName ?: auth.currentUser?.email?.substringBefore("@") ?: "Dr. Sarah Jenkins"
-
-        AlertDialog(
-            onDismissRequest = { showReviewModal = false },
-            title = { Text("Clinical Doctor Review", fontWeight = FontWeight.Bold, fontSize = 18.sp) },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Text("Reviewing Patient: ${report.patientName}", fontSize = 13.sp, color = Color(0xFF64748B))
-                    Spacer(Modifier.height(10.dp))
-
-                    // Requirement 2: Editable Diagnosis
-                    OutlinedTextField(
-                        value = diagnosisInput,
-                        onValueChange = { diagnosisInput = it },
-                        label = { Text("Diagnosis") },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-
-                    Spacer(Modifier.height(10.dp))
-
-                    // Requirement 2: Editable Doctor Notes
-                    OutlinedTextField(
-                        value = doctorNotesInput,
-                        onValueChange = { doctorNotesInput = it },
-                        label = { Text("Doctor Notes") },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 2,
-                        shape = RoundedCornerShape(14.dp)
-                    )
-
-                    Spacer(Modifier.height(10.dp))
-
-                    // Requirement 2: Editable Recommendations
-                    OutlinedTextField(
-                        value = recommendationsInput,
-                        onValueChange = { recommendationsInput = it },
-                        label = { Text("Recommendations") },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 2,
-                        shape = RoundedCornerShape(14.dp)
-                    )
-
-                    Spacer(Modifier.height(12.dp))
-
-                    // Requirement 2: Follow-up Required (Yes/No)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Follow-up Required:", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0F172A))
-                        Switch(
-                            checked = followUpInput,
-                            onCheckedChange = { followUpInput = it },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF2563EB))
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                if (isSaving) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                } else {
-                    Button(
-                        onClick = {
-                            // Requirement 6: Prevent empty reviews
-                            if (diagnosisInput.isBlank() || doctorNotesInput.isBlank() || recommendationsInput.isBlank()) {
-                                Toast.makeText(context, "Please fill out all review fields before submitting.", Toast.LENGTH_SHORT).show()
-                                return@Button
-                            }
-
-                            isSaving = true
-                            val firestore = FirebaseFirestore.getInstance()
-                            val reviewDateFormat = java.text.SimpleDateFormat("MMM dd, yyyy HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
-
-                            // Requirements 3 & 5: Save review to Firestore (mri_reports/{reportId})
-                            val reviewMap = mapOf(
-                                "diagnosis" to diagnosisInput.trim(),
-                                "doctorNotes" to doctorNotesInput.trim(),
-                                "hospitalNotes" to doctorNotesInput.trim(),
-                                "recommendations" to recommendationsInput.trim(),
-                                "followUpRequired" to followUpInput,
-                                "reviewDate" to reviewDateFormat,
-                                "reviewTimestamp" to com.google.firebase.Timestamp.now(),
-                                "doctorName" to docName,
-                                "doctorId" to (auth.currentUser?.uid ?: "doc_01"),
-                                "isReviewed" to true,
-                                "reviewStatus" to "Reviewed"
-                            )
-
-                            firestore.collection("mri_reports").document(report.reportId)
-                                .set(reviewMap, com.google.firebase.firestore.SetOptions.merge())
-                                .addOnSuccessListener {
-                                    isSaving = false
-                                    showReviewModal = false
-
-                                    // Trigger Doctor Added Notes notification
-                                    val notifId = java.util.UUID.randomUUID().toString()
-                                    val notifMap = mapOf(
-                                        "id" to notifId,
-                                        "userId" to report.patientId,
-                                        "title" to "Doctor Added Notes",
-                                        "message" to "Dr. $docName updated notes and clinical evaluation on scan ${report.reportId}.",
-                                        "type" to "Doctor Added Notes",
-                                        "timestamp" to com.google.firebase.Timestamp.now(),
-                                        "isRead" to false
-                                    )
-                                    firestore.collection("notifications").document(notifId).set(notifMap)
-
-                                    Toast.makeText(context, "Doctor Review Saved & Synced to Patient!", Toast.LENGTH_LONG).show()
-                                }
-                                .addOnFailureListener { e ->
-                                    isSaving = false
-                                    Toast.makeText(context, "Error saving review: ${e.message}", Toast.LENGTH_LONG).show()
-                                }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Save & Sync Review", fontWeight = FontWeight.Bold)
-                    }
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = { showReviewModal = false },
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Cancel")
-                }
-            },
-            shape = RoundedCornerShape(24.dp),
-            containerColor = Color.White
-        )
-    }
 }
 
 @Composable

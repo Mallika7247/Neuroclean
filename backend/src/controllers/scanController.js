@@ -179,6 +179,11 @@ const scanController = {
         affectedRegion: aiResult.affectedRegion || 'N/A',
         psnr: aiResult.psnr ?? null,
         ssim: aiResult.ssim ?? null,
+        noiseLevel: aiResult.noiseLevel || null,
+        inputNoiseSigma: aiResult.inputNoiseSigma ?? null,
+        outputNoiseSigma: aiResult.outputNoiseSigma ?? null,
+        noiseReductionPercent: aiResult.noiseReductionPercent ?? null,
+        edgePreservationRatio: aiResult.edgePreservationRatio ?? null,
         reportUrl: `/api/scans/${scanId}/file/report`,
         processingStatus: aiResult.processingStatus || 'COMPLETED',
         notes: aiResult.statusMessage || ''
@@ -270,6 +275,10 @@ const scanController = {
       const parsedConf = req.body.confidence !== undefined && req.body.confidence !== '' ? Number(req.body.confidence) : 0;
       const parsedPsnr = req.body.psnr !== undefined && req.body.psnr !== '' ? Number(req.body.psnr) : null;
       const parsedSsim = req.body.ssim !== undefined && req.body.ssim !== '' ? Number(req.body.ssim) : null;
+      const parsedInSigma = req.body.inputNoiseSigma !== undefined && req.body.inputNoiseSigma !== '' ? Number(req.body.inputNoiseSigma) : null;
+      const parsedOutSigma = req.body.outputNoiseSigma !== undefined && req.body.outputNoiseSigma !== '' ? Number(req.body.outputNoiseSigma) : null;
+      const parsedNoiseRed = req.body.noiseReductionPercent !== undefined && req.body.noiseReductionPercent !== '' ? Number(req.body.noiseReductionPercent) : null;
+      const parsedEdgeRatio = req.body.edgePreservationRatio !== undefined && req.body.edgePreservationRatio !== '' ? Number(req.body.edgePreservationRatio) : null;
 
       const scanRecord = ScanDB.create({
         id: safeScanId,
@@ -297,6 +306,11 @@ const scanController = {
         affectedRegion: req.body.brainRegion || 'Anatomical Region',
         psnr: Number.isFinite(parsedPsnr) ? parsedPsnr : null,
         ssim: Number.isFinite(parsedSsim) ? parsedSsim : null,
+        noiseLevel: req.body.noiseLevel || null,
+        inputNoiseSigma: Number.isFinite(parsedInSigma) ? parsedInSigma : null,
+        outputNoiseSigma: Number.isFinite(parsedOutSigma) ? parsedOutSigma : null,
+        noiseReductionPercent: Number.isFinite(parsedNoiseRed) ? parsedNoiseRed : null,
+        edgePreservationRatio: Number.isFinite(parsedEdgeRatio) ? parsedEdgeRatio : null,
         reportUrl: processingStatus === 'COMPLETED' ? `/api/scans/${safeScanId}/file/report` : null,
         processingStatus,
         errorMessage: req.body.errorMessage || null,

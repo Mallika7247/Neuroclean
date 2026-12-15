@@ -56,6 +56,11 @@ export interface ScanRecord {
   localizationWarning?: string | null;
   psnr?: number | null;
   ssim?: number | null;
+  noiseLevel?: string | null;
+  inputNoiseSigma?: number | null;
+  outputNoiseSigma?: number | null;
+  noiseReductionPercent?: number | null;
+  edgePreservationRatio?: number | null;
   denoisingStatus?: string;
   denoisingError?: string | null;
   denoisingTimeMs?: number | null;

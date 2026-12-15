@@ -84,7 +84,12 @@ class AIServicePipeline {
                 denoisingTimeMs: aiRes.denoisingTimeMs ?? null,
                 processingTimeMs: aiRes.processingTimeMs ?? null,
                 psnr: aiRes.psnr ?? null,
-                ssim: aiRes.ssim ?? null
+                ssim: aiRes.ssim ?? null,
+                noiseLevel: aiRes.noiseLevel || null,
+                inputNoiseSigma: aiRes.inputNoiseSigma ?? null,
+                outputNoiseSigma: aiRes.outputNoiseSigma ?? null,
+                noiseReductionPercent: aiRes.noiseReductionPercent ?? null,
+                edgePreservationRatio: aiRes.edgePreservationRatio ?? null
               });
             } else {
               resolve(this.getFallbackResponse(userMetadata, `AI service returned status code ${res.statusCode}`));

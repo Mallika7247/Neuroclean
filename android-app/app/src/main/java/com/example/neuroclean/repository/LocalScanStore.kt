@@ -149,6 +149,11 @@ object LocalScanStore {
                     pdfPath = existing.pdfPath.ifBlank { r.pdfPath },
                     psnr = r.psnr ?: existing.psnr,
                     ssim = r.ssim ?: existing.ssim,
+                    noiseLevel = r.noiseLevel ?: existing.noiseLevel,
+                    inputNoiseSigma = r.inputNoiseSigma ?: existing.inputNoiseSigma,
+                    outputNoiseSigma = r.outputNoiseSigma ?: existing.outputNoiseSigma,
+                    noiseReductionPercent = r.noiseReductionPercent ?: existing.noiseReductionPercent,
+                    edgePreservationRatio = r.edgePreservationRatio ?: existing.edgePreservationRatio,
                     denoisingStatus = if (existing.denoisedPath.isNotBlank()) existing.denoisingStatus else r.denoisingStatus,
                     processingStatus = existing.processingStatus.ifBlank { r.processingStatus }
                 )
@@ -202,7 +207,7 @@ object LocalScanStore {
                         age = o.optString("age", "Not specified"),
                         gender = o.optString("gender", "Not specified"),
                         dateTime = o.optString("dateTime"),
-                        predictionResult = o.optString("predictionResult", "Pending Review"),
+                        predictionResult = o.optString("predictionResult", "Analysis Complete"),
                         tumorType = o.optString("tumorType", "Unspecified"),
                         confidenceScore = o.optDouble("confidenceScore", 0.0),
                         severity = o.optString("severity", "Informational"),
@@ -224,6 +229,11 @@ object LocalScanStore {
                         bodyPart = o.optString("bodyPart", "Brain"),
                         psnr = if (o.has("psnr") && !o.isNull("psnr")) o.getDouble("psnr") else null,
                         ssim = if (o.has("ssim") && !o.isNull("ssim")) o.getDouble("ssim") else null,
+                        noiseLevel = o.optString("noiseLevel").takeIf { it.isNotBlank() && it != "null" },
+                        inputNoiseSigma = if (o.has("inputNoiseSigma") && !o.isNull("inputNoiseSigma")) o.getDouble("inputNoiseSigma") else null,
+                        outputNoiseSigma = if (o.has("outputNoiseSigma") && !o.isNull("outputNoiseSigma")) o.getDouble("outputNoiseSigma") else null,
+                        noiseReductionPercent = if (o.has("noiseReductionPercent") && !o.isNull("noiseReductionPercent")) o.getDouble("noiseReductionPercent") else null,
+                        edgePreservationRatio = if (o.has("edgePreservationRatio") && !o.isNull("edgePreservationRatio")) o.getDouble("edgePreservationRatio") else null,
                         denoisingStatus = o.optString("denoisingStatus", "COMPLETED"),
                         processingStatus = o.optString("processingStatus", "COMPLETED"),
                         errorMessage = o.optString("errorMessage").takeIf { it.isNotBlank() },
@@ -272,6 +282,11 @@ object LocalScanStore {
                 put("bodyPart", item.bodyPart)
                 if (item.psnr != null) put("psnr", item.psnr)
                 if (item.ssim != null) put("ssim", item.ssim)
+                if (!item.noiseLevel.isNullOrBlank()) put("noiseLevel", item.noiseLevel)
+                if (item.inputNoiseSigma != null) put("inputNoiseSigma", item.inputNoiseSigma)
+                if (item.outputNoiseSigma != null) put("outputNoiseSigma", item.outputNoiseSigma)
+                if (item.noiseReductionPercent != null) put("noiseReductionPercent", item.noiseReductionPercent)
+                if (item.edgePreservationRatio != null) put("edgePreservationRatio", item.edgePreservationRatio)
                 put("denoisingStatus", item.denoisingStatus)
                 put("processingStatus", item.processingStatus)
                 put("errorMessage", item.errorMessage ?: "")
