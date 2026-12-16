@@ -197,10 +197,26 @@ jobs:
           set -euo pipefail
           mkdir -p test-reports
           python - <<'PY'
-          import os, subprocess, time
+          import os, re, subprocess, time
           from datetime import datetime, timezone
           from openpyxl import Workbook
+          from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
           from openpyxl.styles import Font, PatternFill, Alignment
+
+          MAX_EXCEL_CELL_LEN = 32767
+          ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+
+          def sanitize_excel_value(value):
+              if value is None:
+                  return ""
+              if isinstance(value, (int, float)) and not isinstance(value, bool):
+                  return value
+              cleaned = ANSI_ESCAPE_RE.sub("", str(value))
+              cleaned = ILLEGAL_CHARACTERS_RE.sub("", str(cleaned))
+              return cleaned[:MAX_EXCEL_CELL_LEN]
+
+          def append_sanitized_row(worksheet, row):
+              worksheet.append([sanitize_excel_value(cell_val) for cell_val in row])
 
           results = []
           overall_ok = True
@@ -208,13 +224,15 @@ jobs:
           def run_case(suite, name, cmd):
               global overall_ok
               t0 = time.perf_counter()
-              proc = subprocess.run(cmd, capture_output=True, text=True)
+              proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
               dt = round(time.perf_counter() - t0, 2)
               ok = proc.returncode == 0
               if not ok:
                   overall_ok = False
-              detail = (proc.stdout + "\n" + proc.stderr).strip().splitlines()
-              summary = " | ".join(detail[-4:])[:500] if detail else ("Passed" if ok else f"Exit {proc.returncode}")
+              raw_lines = [line.strip() for line in ((proc.stdout or "") + "\n" + (proc.stderr or "")).splitlines() if line.strip()]
+              summary_lines = raw_lines[-4:] if ok else raw_lines[-15:]
+              summary_text = (" | " if ok else "\n").join(summary_lines)
+              summary = sanitize_excel_value(summary_text) if summary_text else ("Passed" if ok else f"Exit {proc.returncode}")
               results.append((suite, name, "PASS" if ok else "FAIL", dt, summary))
 
           run_case("Web TypeScript", "tsc --noEmit", ["npm", "exec", "--workspace=web-app", "--", "tsc", "--noEmit"])
@@ -238,7 +256,7 @@ jobs:
           ws = wb.active
           ws.title = "Web Tests"
           headers = ["Suite", "Test Case", "Status", "Duration (s)", "Details", "Executed At (UTC)"]
-          ws.append(headers)
+          append_sanitized_row(ws, headers)
           header_fill = PatternFill("solid", fgColor="1E40AF")
           for col_idx in range(1, len(headers) + 1):
               c = ws.cell(row=1, column=col_idx)
@@ -253,18 +271,19 @@ jobs:
           fail_fill = PatternFill("solid", fgColor="FEE2E2")
 
           for suite, name, status, dt, detail in results:
-              ws.append([suite, name, status, dt, detail, now_utc])
+              append_sanitized_row(ws, [suite, name, status, dt, detail, now_utc])
               cell = ws.cell(row=ws.max_row, column=3)
               cell.fill = pass_fill if status == "PASS" else fail_fill
               cell.font = Font(bold=True)
 
-          ws.append([])
-          ws.append(["SUMMARY", f"Total={len(results)}", f"PASS={passed} | FAIL={failed}", "", "", now_utc])
+          append_sanitized_row(ws, [])
+          append_sanitized_row(ws, ["SUMMARY", f"Total={len(results)}", f"PASS={passed} | FAIL={failed}", "", "", now_utc])
 
           for col in ws.columns:
               max_len = max((len(str(cell.value or "")) for cell in col), default=10)
               ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 65)
 
+          os.makedirs("test-reports", exist_ok=True)
           wb.save("test-reports/web-test-report.xlsx")
           print(f"Saved test-reports/web-test-report.xlsx (PASS={passed}, FAIL={failed})")
           if not overall_ok:
